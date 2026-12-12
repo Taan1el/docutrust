@@ -29,6 +29,36 @@ Bundles contain `version: 1`, `algorithm: "ECDSA-P256-SHA256"`, file `{name, siz
 
 Each signature binds `{version, algorithm, file, signer, signedAt, publicKeyJwk}`. Object keys sort lexicographically at every level; arrays keep their order. SHA-256 hashes that canonical JSON's UTF-8 bytes, and ECDSA with SHA-256 signs the resulting digest bytes. Changing the filename, size, hash, signer name, timestamp, or public key invalidates that signature. This is a local file protocol, separate from the legacy agreement API's hex-hash payload.
 
+### Verify a bundle without the browser
+
+[`scripts/verify-bundle.mjs`](scripts/verify-bundle.mjs) checks a bundle and its file from the command line. It needs Node.js 20 or newer and no packages, so the single file can be copied and run anywhere, and the recipient of a file does not need this app or a browser to check it.
+
+```bash
+node scripts/verify-bundle.mjs contract.pdf.signatures.json contract.pdf
+# or, from a checkout: npm run verify-bundle -- contract.pdf.signatures.json contract.pdf
+```
+
+Checking a copy of the file whose last byte changed (the fixed test vector from the client tests):
+
+```
+Bundle: fixed-vector.bin.signatures.json
+Signed file: fixed-vector.bin, 5 bytes, SHA-256 6d1dc71fb8c1d9f7786ddddd833d3f60835dd60e3b86b652e4458f780c6532f6
+File: changed.bin, 5 bytes
+  Content differs: same size, but the SHA-256 is 9883c10cc210a3ec6540f154f75bb59c263319acebc1f928bd1ed763e256f528.
+  Notice: the bundle names the file "fixed-vector.bin". A different name does not fail verification.
+Signatures: 1 of 1 valid
+  1. valid: Vector Signer, signed 2026-10-04T12:34:56.000Z
+     key xx0B cA-w Mohw 8atY DJOe 6peG Modk lG2w RHBl XHMv l0M
+Result: not verified: the file does not match the bundle.
+Compare each key fingerprint with its signer through another channel: the bundle cannot say who owns a key.
+```
+
+The signature is still valid here because it covers the bundle's file details, not the bytes on disk; the size and SHA-256 check is what ties the bundle to the file.
+
+It applies the same checks as the app: the bundle header and every record are validated with the same limits, the file is streamed through SHA-256 (so the 128 MiB browser limit does not apply), and each signature is verified with `node:crypto` (ECDSA P-256 with SHA-256, IEEE P1363 encoding) over the canonical JSON described above. Fingerprints are the same RFC 7638 thumbprints the app shows. A different file name is printed as a notice and does not fail verification; a bad record is reported as an invalid signature without hiding the others. Leave out the file to check the signatures alone. `--json` prints the result as JSON.
+
+Exit codes: `0` the file matches and every signature is valid (or, without a file, every signature is valid), `1` verification failed, `2` wrong usage, or a bundle or file that cannot be read or is not a version 1 bundle.
+
 ## Screenshots
 
 ![A locally signed file on a white sheet, with saved bundles on the left and the signing identity and verification result on the right](docs/screenshots/01-dashboard.png)
@@ -98,6 +128,7 @@ Client (see `client/.env.example`):
 | `npm run build:pages` | Build the offline browser app into `client/dist-pages`, with base path `/docutrust/` |
 | `npm run lint` | Type-check server and client |
 | `npm test` | Run server and client tests |
+| `npm run verify-bundle -- <bundle.json> [file]` | Check a signature bundle and its file from the command line (see [Verify a bundle without the browser](#verify-a-bundle-without-the-browser)) |
 
 ## How the agreement sample and API work
 
@@ -120,6 +151,7 @@ shared/            Code used by both server and demo: canonical text, validation
 server/
   src/               Express app, routes, controllers, signing and crypto services, SQLite repository
   test/              API, crypto and validation tests
+scripts/           verify-bundle.mjs, a standalone Node verifier for signature bundles
 docs/adr/          Decision records
 docs/screenshots/  README images
 ```
@@ -152,6 +184,8 @@ npm test
 Server tests (Vitest and Supertest) cover key generation, canonical hashing, sign and verify for both key types, the full create, sign and verify flow, tamper detection on title and text, validation limits and error responses, all against an in-memory database. Client tests (React Testing Library) cover the agreements list, create and sign dialogs, the tamper tester and the verification result, plus the demo data layer and Web Crypto helpers. No test uses real timers or sleeps.
 
 The client suite also checks local key persistence, binary and empty files, fixed public signature vectors, metadata tampering, multiple signers, bundle round trips, storage failures, recovery and mode isolation. Accessibility checks (axe-core through vitest-axe, WCAG 2 A and AA rules) cover the signing workspace, verification results, import dialog, mode switcher and existing agreement screens. Real-browser checks cover color contrast, three viewport widths, downloads and server-stopped reloads.
+
+The command line verifier is tested against bundles signed by the browser code and against the fixed vector: matching files, changed size or content, renamed files, changed signer records and signatures, keys off the curve or with private material, JSON output and every exit code, including a run as a separate Node process.
 
 ## Deployment
 

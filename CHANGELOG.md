@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `scripts/verify-bundle.mjs` checks a signature bundle and its file from the command line with Node.js and no packages: the same bundle checks as the app, the file's size and SHA-256 (streamed, so there is no size limit), every signature, and each key's fingerprint. A different file name is a notice, `--json` prints the result as JSON, and the exit code says whether the file verified. `npm run verify-bundle` runs it from a checkout.
+
+## [1.1.0] - 2026-10-05
+
+### Added
 - A test that checks every scrollable container (the agreement text and the dialog bodies) can be reached by keyboard and has a role and a name.
 - Automated accessibility tests for the agreement sheet, the new agreement dialog and the tamper tester, using axe-core with the WCAG 2 A and AA rules. Color contrast is left out of these tests because jsdom cannot compute colors; it is checked separately.
 
