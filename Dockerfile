@@ -10,6 +10,8 @@ COPY client/package.json ./client/
 RUN npm ci
 
 COPY shared/ ./shared/
+# The client type-check includes the bundle verifier test, which imports scripts/.
+COPY scripts/ ./scripts/
 COPY server/ ./server/
 COPY client/ ./client/
 
