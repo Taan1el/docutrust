@@ -30,7 +30,8 @@
     "test:client": "npm run test --workspace=client",
     "lint": "npm run lint:server && npm run lint:client",
     "lint:server": "npm run lint --workspace=server",
-    "lint:client": "npm run lint --workspace=client"
+    "lint:client": "npm run lint --workspace=client",
+    "verify-bundle": "node scripts/verify-bundle.mjs"
   },
   "keywords": [
     "digital-signatures",
