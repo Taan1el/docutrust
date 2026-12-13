@@ -3,10 +3,11 @@
 // outside the browser. Needs Node.js 20 or newer and nothing else, so this one file can be
 // copied and run on its own:
 //
-//   node verify-bundle.mjs <bundle.json> [file] [--json]
+//   node verify-bundle.mjs <bundle.json> [file] [--known-keys keys.json [--require-known]] [--json]
 //
 // Exit codes: 0 the file matches and every signature is valid (or, without a file, every
-// signature is valid), 1 verification failed, 2 wrong usage or an unreadable or invalid bundle.
+// signature is valid), 1 verification failed (or, with --require-known, a key is not in the
+// known keys file), 2 wrong usage or an unreadable or invalid bundle or known keys file.
 // The checks follow the bundle format described in the README and the browser verifier in
 // client/src/local/signatures.ts.
 import { createHash, createPublicKey, verify } from 'node:crypto';
@@ -18,6 +19,9 @@ import { pathToFileURL } from 'node:url';
 export const SIGNATURE_ALGORITHM = 'ECDSA-P256-SHA256';
 export const MAX_BUNDLE_BYTES = 2 * 1024 * 1024;
 export const MAX_SIGNATURES = 1000;
+export const KNOWN_KEYS_FORMAT = 'docutrust-known-keys';
+export const MAX_KNOWN_KEYS = 500;
+export const MAX_KNOWN_KEYS_BYTES = 256 * 1024;
 
 /** A bundle that cannot be checked at all: bad JSON, a wrong header or a file that cannot be read. */
 export class BundleError extends Error {}
@@ -197,6 +201,40 @@ export function checkSignatures(bundle) {
   });
 }
 
+/**
+ * Reads a known keys file as the app exports it: { format, version: 1, keys: [{ name, fingerprint, addedAt }] }.
+ * Same rules as client/src/local/knownKeys.ts. Returns the keys in file order.
+ */
+export function parseKnownKeys(text, source = 'known-keys.json') {
+  if (Buffer.byteLength(text, 'utf8') > MAX_KNOWN_KEYS_BYTES) throw new BundleError(`${source}: known keys file must be at most 256 KiB.`);
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new BundleError(`${source}: not valid JSON.`);
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BundleError(`${source}: must be a JSON object.`);
+  if (value.format !== KNOWN_KEYS_FORMAT) throw new BundleError(`${source}: format must be "${KNOWN_KEYS_FORMAT}".`);
+  if (value.version !== 1) throw new BundleError(`${source}: version must be 1.`);
+  if (!Array.isArray(value.keys)) throw new BundleError(`${source}: keys must be a list.`);
+  if (value.keys.length > MAX_KNOWN_KEYS) throw new BundleError(`${source}: at most ${MAX_KNOWN_KEYS} keys.`);
+  const seen = new Set();
+  return value.keys.map((entry, index) => {
+    const where = `${source} ${index + 1}`;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new BundleError(`${where} must be an object.`);
+    if (typeof entry.name !== 'string' || !entry.name.trim()) throw new BundleError(`${where}: name must be a non-empty string.`);
+    const name = entry.name.trim();
+    if (name.length > 200) throw new BundleError(`${where}: name must be at most 200 characters.`);
+    if (typeof entry.fingerprint !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(entry.fingerprint)) {
+      throw new BundleError(`${where}: fingerprint must be a 43-character base64url SHA-256 key thumbprint.`);
+    }
+    if (typeof entry.addedAt !== 'string' || !Number.isFinite(Date.parse(entry.addedAt))) throw new BundleError(`${where}: addedAt must be a date and time.`);
+    if (seen.has(entry.fingerprint)) throw new BundleError(`${where}: this fingerprint is already in the list.`);
+    seen.add(entry.fingerprint);
+    return { name, fingerprint: entry.fingerprint, addedAt: entry.addedAt };
+  });
+}
+
 /** Size and SHA-256 of a file on disk. The file is streamed, so its size is not limited by memory. */
 export async function describeFile(path) {
   const info = await stat(path);
@@ -214,10 +252,12 @@ export async function describeFile(path) {
  * Verifies a bundle and, when given, the facts of a file ({ name, size, sha256 }). A different
  * size means different bytes, so sha256 may be left out then. The file name is a notice only.
  */
-export function verifyBundle(bundle, file) {
-  const signatures = checkSignatures(bundle);
+export function verifyBundle(bundle, file, knownKeys) {
+  const names = knownKeys ? new Map(knownKeys.map((key) => [key.fingerprint, key.name])) : null;
+  const signatures = checkSignatures(bundle).map((check) => names ? { ...check, knownKey: (check.fingerprint && names.get(check.fingerprint)) ?? null } : check);
   const signaturesValid = signatures.every((check) => check.valid);
-  if (!file) return { bundle: bundle.file, file: null, signatures, signaturesValid, verified: signaturesValid };
+  const known = names ? { allKnown: signatures.every((check) => check.knownKey !== null) } : {};
+  if (!file) return { bundle: bundle.file, file: null, signatures, signaturesValid, ...known, verified: signaturesValid };
   const sizeMatches = file.size === bundle.file.size;
   const contentMatches = sizeMatches && file.sha256 === bundle.file.sha256;
   const nameMatches = file.name === undefined || file.name === bundle.file.name;
@@ -226,25 +266,29 @@ export function verifyBundle(bundle, file) {
     file: { name: file.name ?? null, size: file.size, sha256: file.sha256 ?? null, sizeMatches, contentMatches, nameMatches },
     signatures,
     signaturesValid,
+    ...known,
     verified: contentMatches && signaturesValid,
   };
 }
 
-const USAGE = `Usage: node verify-bundle.mjs <bundle.json> [file] [--json]
+const USAGE = `Usage: node verify-bundle.mjs <bundle.json> [file] [options]
 
 Checks a DocuTrust signature bundle. With a file, also checks that the file has the
 size and SHA-256 the bundle records. Prints each signer's key fingerprint.
 
-  --json   print the result as JSON
-  --help   show this text
+  --known-keys <file>  name each key from a known keys file exported by the app
+  --require-known      fail unless every signature comes from a known key
+  --json               print the result as JSON
+  --help               show this text
 
-Exit codes: 0 verified, 1 verification failed, 2 wrong usage or unreadable bundle.`;
+Exit codes: 0 verified, 1 verification failed or a key is not known (with
+--require-known), 2 wrong usage or an unreadable bundle or known keys file.`;
 
 function bytes(size) {
   return `${size.toLocaleString('en-US')} byte${size === 1 ? '' : 's'}`;
 }
 
-function report(result, bundleName) {
+function report(result, bundleName, requireKnown) {
   const lines = [`Bundle: ${bundleName}`, `Signed file: ${result.bundle.name}, ${bytes(result.bundle.size)}, SHA-256 ${result.bundle.sha256}`];
   if (result.file) {
     const file = result.file;
@@ -260,9 +304,14 @@ function report(result, bundleName) {
     const when = check.signedAt ? `, signed ${check.signedAt}` : '';
     lines.push(`  ${check.index + 1}. ${check.valid ? 'valid' : 'INVALID'}: ${check.signer}${when}`);
     if (check.fingerprint) lines.push(`     key ${formatFingerprint(check.fingerprint)}`);
+    if (check.knownKey) lines.push(`     known key: ${check.knownKey}${check.knownKey === check.signer ? '' : ` (the bundle names this signer ${check.signer})`}`);
+    else if (check.knownKey === null) lines.push('     unknown key: not in the known keys file');
     if (check.error) lines.push(`     ${check.error}`);
   }
-  if (result.verified) {
+  const unknownKeys = result.signatures.filter((check) => check.knownKey === null).length;
+  if (result.verified && requireKnown && unknownKeys > 0) {
+    lines.push(`Result: not accepted: ${unknownKeys} of ${result.signatures.length} signature${result.signatures.length === 1 ? ' comes' : 's come'} from a key that is not in the known keys file.`);
+  } else if (result.verified) {
     lines.push(result.file
       ? 'Result: verified. The file matches the bundle and every signature is valid.'
       : 'Result: every signature is valid. No file was given, so the file itself was not checked.');
@@ -271,9 +320,12 @@ function report(result, bundleName) {
     if (result.file && !result.file.contentMatches) reasons.push('the file does not match the bundle');
     const invalid = result.signatures.length - valid;
     if (invalid > 0) reasons.push(`${invalid} of ${result.signatures.length} signature${result.signatures.length === 1 ? ' is' : 's are'} invalid`);
+    if (requireKnown && unknownKeys > 0) reasons.push(`${unknownKeys} of ${result.signatures.length} key${result.signatures.length === 1 ? ' is' : 's are'} not known`);
     lines.push(`Result: not verified: ${reasons.join(', and ')}.`);
   }
-  lines.push('Compare each key fingerprint with its signer through another channel: the bundle cannot say who owns a key.');
+  if (result.allKnown === undefined || unknownKeys > 0) {
+    lines.push('Compare each key fingerprint with its signer through another channel: the bundle cannot say who owns a key.');
+  }
   return lines.join('\n') + '\n';
 }
 
@@ -284,11 +336,26 @@ export async function main(argv, output = { stdout: process.stdout, stderr: proc
     output.stdout.write(USAGE + '\n');
     return 0;
   }
-  const json = args.includes('--json');
-  const unknown = args.find((arg) => arg.startsWith('-') && arg !== '--json');
-  const paths = args.filter((arg) => !arg.startsWith('-'));
-  if (unknown || paths.length < 1 || paths.length > 2) {
-    output.stderr.write((unknown ? `Unknown option ${unknown}.\n\n` : '') + USAGE + '\n');
+  let json = false;
+  let requireKnown = false;
+  let keysPath;
+  let problem = '';
+  const paths = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--json') json = true;
+    else if (arg === '--require-known') requireKnown = true;
+    else if (arg === '--known-keys' || arg.startsWith('--known-keys=')) {
+      const value = arg === '--known-keys' ? args[++i] : arg.slice('--known-keys='.length);
+      if (!value || value.startsWith('-')) problem ||= '--known-keys needs a file.';
+      else if (keysPath !== undefined) problem ||= '--known-keys can be given once.';
+      else keysPath = value;
+    } else if (arg.startsWith('-')) problem ||= `Unknown option ${arg}.`;
+    else paths.push(arg);
+  }
+  if (!problem && requireKnown && keysPath === undefined) problem = '--require-known needs --known-keys.';
+  if (problem || paths.length < 1 || paths.length > 2) {
+    output.stderr.write((problem ? `${problem}\n\n` : '') + USAGE + '\n');
     return 2;
   }
   const [bundlePath, filePath] = paths;
@@ -297,12 +364,19 @@ export async function main(argv, output = { stdout: process.stdout, stderr: proc
     const info = await stat(bundlePath).catch(() => { throw new BundleError(`${bundleName}: cannot be read.`); });
     if (info.size > MAX_BUNDLE_BYTES) throw new BundleError(`${bundleName}: JSON must be no larger than 2 MiB.`);
     const bundle = parseBundle(await readFile(bundlePath, 'utf8'), bundleName);
+    let knownKeys;
+    if (keysPath !== undefined) {
+      const keysName = basename(keysPath);
+      const keysInfo = await stat(keysPath).catch(() => { throw new BundleError(`${keysName}: cannot be read.`); });
+      if (keysInfo.size > MAX_KNOWN_KEYS_BYTES) throw new BundleError(`${keysName}: known keys file must be at most 256 KiB.`);
+      knownKeys = parseKnownKeys(await readFile(keysPath, 'utf8'), keysName);
+    }
     const file = filePath ? await describeFile(filePath).catch((error) => {
       throw error instanceof BundleError ? error : new BundleError(`${basename(filePath)}: cannot be read.`);
     }) : undefined;
-    const result = verifyBundle(bundle, file);
-    output.stdout.write(json ? JSON.stringify(result, null, 2) + '\n' : report(result, bundleName));
-    return result.verified ? 0 : 1;
+    const result = verifyBundle(bundle, file, knownKeys);
+    output.stdout.write(json ? JSON.stringify(result, null, 2) + '\n' : report(result, bundleName, requireKnown));
+    return result.verified && (!requireKnown || result.allKnown) ? 0 : 1;
   } catch (error) {
     if (!(error instanceof BundleError)) throw error;
     output.stderr.write(json ? JSON.stringify({ error: error.message }) + '\n' : `${error.message}\n`);

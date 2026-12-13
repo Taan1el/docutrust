@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createIdentity, keyFingerprint as browserFingerprint, serializeBundle, signFile, type SignatureBundle } from '../local/signatures.js';
-import { checkSignatures, describeFile, main, parseBundle, verifyBundle } from '../../../scripts/verify-bundle.mjs';
+import { checkSignatures, describeFile, main, parseBundle, parseKnownKeys, verifyBundle } from '../../../scripts/verify-bundle.mjs';
+import { addKnownKey, serializeKnownKeys } from '../local/knownKeys.js';
 
 // Vitest runs the client tests from client/; under jsdom import.meta.url is not a file URL.
 const script = resolve(process.cwd(), '../scripts/verify-bundle.mjs');
@@ -209,5 +210,96 @@ describe('verify-bundle script', () => {
     expect(ok.stdout).toContain('key xx0B cA-w Mohw');
     expect(spawnSync(process.execPath, [script, bundlePath, bad], { encoding: 'utf8' }).status).toBe(1);
     expect(spawnSync(process.execPath, [script], { encoding: 'utf8' }).status).toBe(2);
+  });
+});
+
+describe('verify-bundle script with known keys', () => {
+  const at = new Date('2026-12-01T10:00:00.000Z');
+  const keysFile = (name: string, keys = addKnownKey([], 'Vector Signer', fixedFingerprint, at)) => write(name, serializeKnownKeys(keys));
+
+  it('names each key from a file exported by the app', async () => {
+    const bundlePath = write('known.json', bundleText());
+    const filePath = write('known.bin', fixedBytes);
+    const { out, output } = capture();
+    expect(await main([bundlePath, filePath, '--known-keys', keysFile('keys.json')], output)).toBe(0);
+    expect(out.stdout).toContain('     known key: Vector Signer\n');
+    expect(out.stdout).toContain('Result: verified.');
+    expect(out.stdout).not.toContain('Compare each key fingerprint');
+  });
+
+  it('says when the saved name differs from the signer name in the bundle', async () => {
+    const run = capture();
+    const keys = addKnownKey([], 'Vera Lind', fixedFingerprint, at);
+    expect(await main([write('alias.json', bundleText()), `--known-keys=${keysFile('alias-keys.json', keys)}`], run.output)).toBe(0);
+    expect(run.out.stdout).toContain('known key: Vera Lind (the bundle names this signer Vector Signer)');
+  });
+
+  it('labels an unknown key, and fails for it only with --require-known', async () => {
+    const bundlePath = write('unknown.json', bundleText());
+    const other = keysFile('other-keys.json', addKnownKey([], 'Someone else', 'Z'.repeat(43), at));
+    let run = capture();
+    expect(await main([bundlePath, '--known-keys', other], run.output)).toBe(0);
+    expect(run.out.stdout).toContain('unknown key: not in the known keys file');
+    expect(run.out.stdout).toContain('Compare each key fingerprint');
+    run = capture();
+    expect(await main([bundlePath, '--known-keys', other, '--require-known'], run.output)).toBe(1);
+    expect(run.out.stdout).toContain('Result: not accepted: 1 of 1 signature comes from a key that is not in the known keys file.');
+    run = capture();
+    expect(await main([bundlePath, write('known-short.bin', new Uint8Array([1])), '--known-keys', other, '--require-known'], run.output)).toBe(1);
+    expect(run.out.stdout).toContain('Result: not verified: the file does not match the bundle, and 1 of 1 key is not known.');
+    run = capture();
+    expect(await main([bundlePath, '--known-keys', keysFile('vector-keys.json'), '--require-known'], run.output)).toBe(0);
+  });
+
+  it('reports knownKey and allKnown in JSON', async () => {
+    const { out, output } = capture();
+    expect(await main([write('known-json.json', bundleText()), '--json', '--known-keys', keysFile('json-keys.json')], output)).toBe(0);
+    const result = JSON.parse(out.stdout) as { allKnown: boolean; signatures: Array<{ knownKey: string | null }> };
+    expect(result.allKnown).toBe(true);
+    expect(result.signatures[0]?.knownKey).toBe('Vector Signer');
+    const plain = verifyBundle(parseBundle(bundleText()), undefined);
+    expect(plain).not.toHaveProperty('allKnown');
+    expect(plain.signatures[0]).not.toHaveProperty('knownKey');
+    expect(verifyBundle(parseBundle(bundleText()), undefined, []).signatures[0]?.knownKey).toBeNull();
+  });
+
+  it('reads the same files as the app and rejects the same mistakes', () => {
+    const keys = addKnownKey(addKnownKey([], 'Vector Signer', fixedFingerprint, at), 'Bob', 'b'.repeat(43), at);
+    expect(parseKnownKeys(serializeKnownKeys(keys))).toEqual(keys);
+    const wrapped = (entries: unknown) => JSON.stringify({ format: 'docutrust-known-keys', version: 1, keys: entries });
+    expect(() => parseKnownKeys('{', 'k.json')).toThrow('k.json: not valid JSON.');
+    expect(() => parseKnownKeys(JSON.stringify({ format: 'other', version: 1, keys: [] }), 'k.json')).toThrow('format must be "docutrust-known-keys"');
+    expect(() => parseKnownKeys(JSON.stringify({ format: 'docutrust-known-keys', version: 2, keys: [] }), 'k.json')).toThrow('version must be 1.');
+    expect(() => parseKnownKeys(wrapped([{ name: '', fingerprint: fixedFingerprint, addedAt: at.toISOString() }]), 'k.json')).toThrow('k.json 1: name must be a non-empty string.');
+    expect(() => parseKnownKeys(wrapped([{ name: 'A', fingerprint: 'short', addedAt: at.toISOString() }]), 'k.json')).toThrow('fingerprint must be a 43-character');
+    expect(() => parseKnownKeys(wrapped([...keys, keys[0]]), 'k.json')).toThrow('k.json 3: this fingerprint is already in the list.');
+  });
+
+  it('exits with 2 for a missing or invalid known keys file and for --require-known alone', async () => {
+    const bundlePath = write('usage.json', bundleText());
+    let run = capture();
+    expect(await main([bundlePath, '--known-keys'], run.output)).toBe(2);
+    expect(run.out.stderr).toContain('--known-keys needs a file.');
+    run = capture();
+    expect(await main([bundlePath, '--require-known'], run.output)).toBe(2);
+    expect(run.out.stderr).toContain('--require-known needs --known-keys.');
+    run = capture();
+    expect(await main([bundlePath, '--known-keys', join(dir, 'no-keys.json')], run.output)).toBe(2);
+    expect(run.out.stderr).toBe('no-keys.json: cannot be read.\n');
+    run = capture();
+    expect(await main([bundlePath, '--known-keys', write('bad-keys.json', '[]')], run.output)).toBe(2);
+    expect(run.out.stderr).toBe('bad-keys.json: must be a JSON object.\n');
+    run = capture();
+    expect(await main([bundlePath, '--json', '--known-keys', write('big-keys.json', ' '.repeat(256 * 1024 + 1))], run.output)).toBe(2);
+    expect(JSON.parse(run.out.stderr)).toEqual({ error: 'big-keys.json: known keys file must be at most 256 KiB.' });
+  });
+
+  it('runs as a command with --require-known', () => {
+    const bundlePath = write('cli-known.json', bundleText());
+    const known = spawnSync(process.execPath, [script, bundlePath, '--known-keys', keysFile('cli-keys.json'), '--require-known'], { encoding: 'utf8' });
+    expect(known.status).toBe(0);
+    expect(known.stdout).toContain('known key: Vector Signer');
+    const empty = keysFile('cli-empty.json', []);
+    expect(spawnSync(process.execPath, [script, bundlePath, '--known-keys', empty, '--require-known'], { encoding: 'utf8' }).status).toBe(1);
   });
 });
