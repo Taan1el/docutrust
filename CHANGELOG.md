@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - `scripts/verify-bundle.mjs` checks a signature bundle and its file from the command line with Node.js and no packages: the same bundle checks as the app, the file's size and SHA-256 (streamed, so there is no size limit), every signature, and each key's fingerprint. A different file name is a notice, `--json` prints the result as JSON, and the exit code says whether the file verified. `npm run verify-bundle` runs it from a checkout.
+- Known keys in the signing workspace. After comparing a signer's fingerprint with them, **Save as known key** keeps the key under the signer's name, and their signatures and verification rows then read "Known key: Ada Lind" instead of "Unknown key", with a note when a bundle names the signer differently. Your own key reads "Your signing key". The list can be edited and exported as JSON.
+- `--known-keys <file>` names each key from that exported list in the command line verifier, and `--require-known` fails unless every signature comes from a known key. The JSON output adds `knownKey` and `allKnown`.
 
 ## [1.1.0] - 2026-10-05
 

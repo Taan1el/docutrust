@@ -16,8 +16,9 @@ The Pages app runs entirely in your browser. It sends no requests to other hosts
 2. Drop any file, or use **Choose file**, then **Sign file**. The browser reads the file once and hashes the exact bytes without uploading or saving the original file. Files can be at most 128 MiB, because Web Crypto hashes a whole buffer held in memory; larger files are refused with a message that gives their size. File details and signatures are saved locally. If the chosen file does not match the selected bundle, signing starts a new bundle for it, or adds to the saved bundle that already holds the same bytes, and says which. A key can sign a bundle only once.
 3. **Export bundle** downloads versioned signature JSON. Keep it with the original file outside this browser. Another party imports the bundle, selects the same file, creates their own identity, and adds a signature.
 4. To verify, import the bundle and select the original file. No signing identity is needed. The result checks the size, the SHA-256 hash, and every signer record, and says whether the size or the content differs when they do not match. A different file name does not fail verification; it shows as a separate notice. Every signature and your own identity show a key fingerprint, the RFC 7638 JWK thumbprint (SHA-256, base64url) of the public key, with a copy button. Compare it with the signer through another channel, because the bundle cannot say who owns a key. A saved bundle can be deleted, and an invalid imported signature shows as invalid with a button to remove it. **Test changed bytes** uses the same verifier with altered file bytes.
+5. Once you have compared a signer's fingerprint with them, **Save as known key** keeps that key under the signer's name. From then on their signatures, and their rows in the verification result, read "Known key: Ada Lind" instead of "Unknown key", and a bundle that names the signer differently says so ("The bundle names this signer Ada."). Your own key reads "Your signing key". The **Known keys** list shows each saved fingerprint with **Remove**, and **Export known keys** downloads it as JSON for the command line verifier. Only valid signatures offer the button, saving needs a confirmation that repeats the fingerprint, and saving a key again renames it. Up to 500 keys are kept.
 
-Your data stays in this browser. IndexedDB holds the signing key and bundles; file bytes stay in memory and must be selected again after a reload. Clearing browser data removes the private key permanently. It cannot be exported or moved between browsers. When an identity is created the app asks the browser to keep its storage and reports the answer beside the identity: either storage is marked persistent, or the browser may clear the key under storage pressure. Replacing an identity requires confirmation, and clearing bundles preserves the identity. If another tab changes saved data, older tabs keep their changes exportable for that session and ask you to reload the saved workspace before writing. Unreadable saved data also blocks writes to protect the key.
+Your data stays in this browser. IndexedDB holds the signing key, bundles and known keys; file bytes stay in memory and must be selected again after a reload. Clearing browser data removes the private key permanently. It cannot be exported or moved between browsers. When an identity is created the app asks the browser to keep its storage and reports the answer beside the identity: either storage is marked persistent, or the browser may clear the key under storage pressure. Replacing an identity requires confirmation, and clearing bundles preserves the identity and the known keys. If another tab changes saved data, older tabs keep their changes exportable for that session and ask you to reload the saved workspace before writing. Unreadable saved data also blocks writes to protect the key.
 
 After the first load, the app can be installed and used offline, including signing and verifying files. The Pages build precaches its assets under `/docutrust/` and applies a Content Security Policy that restricts connections and scripts to its own origin. Pages load from the network first and fall back to the saved copy when offline. When a new version has been installed, a quiet notice reads "A new version is ready." with a **Reload** button; nothing reloads until you use it, so unsaved input is not lost. Development mode keeps normal API and hot-reload behavior.
 
@@ -57,13 +58,21 @@ The signature is still valid here because it covers the bundle's file details, n
 
 It applies the same checks as the app: the bundle header and every record are validated with the same limits, the file is streamed through SHA-256 (so the 128 MiB browser limit does not apply), and each signature is verified with `node:crypto` (ECDSA P-256 with SHA-256, IEEE P1363 encoding) over the canonical JSON described above. Fingerprints are the same RFC 7638 thumbprints the app shows. A different file name is printed as a notice and does not fail verification; a bad record is reported as an invalid signature without hiding the others. Leave out the file to check the signatures alone. `--json` prints the result as JSON.
 
-Exit codes: `0` the file matches and every signature is valid (or, without a file, every signature is valid), `1` verification failed, `2` wrong usage, or a bundle or file that cannot be read or is not a version 1 bundle.
+`--known-keys docutrust-known-keys.json` reads the list exported from the app and prints "known key: Ada Lind" or "unknown key" under each fingerprint; the JSON output adds `knownKey` (the saved name or `null`) to each signature and `allKnown` to the result. Add `--require-known` to fail unless every signature comes from a known key, for example in a script that accepts files only from people whose keys were checked:
+
+```bash
+node scripts/verify-bundle.mjs contract.pdf.signatures.json contract.pdf --known-keys docutrust-known-keys.json --require-known
+```
+
+The known keys file is `{ "format": "docutrust-known-keys", "version": 1, "keys": [{ "name", "fingerprint", "addedAt" }] }`, at most 256 KiB and 500 keys, with each fingerprint once.
+
+Exit codes: `0` the file matches and every signature is valid (or, without a file, every signature is valid), `1` verification failed, or a key is not in the known keys file under `--require-known`, `2` wrong usage, or a bundle, file or known keys file that cannot be read or is not valid.
 
 ## Screenshots
 
 ![A locally signed file on a white sheet, with saved bundles on the left and the signing identity and verification result on the right](docs/screenshots/01-dashboard.png)
 
-More screenshots: [the sample agreement with its tamper tester and audit trail](docs/screenshots/02-agreement.png), [a changed-file result](docs/screenshots/03-tamper.png), [the signing workspace at phone width](docs/screenshots/04-mobile.png).
+More screenshots: [the sample agreement with its tamper tester and audit trail](docs/screenshots/02-agreement.png), [a changed-file result](docs/screenshots/03-tamper.png), [the signing workspace at phone width, with a known key](docs/screenshots/04-mobile.png).
 
 ## What it is for
 
@@ -128,7 +137,7 @@ Client (see `client/.env.example`):
 | `npm run build:pages` | Build the offline browser app into `client/dist-pages`, with base path `/docutrust/` |
 | `npm run lint` | Type-check server and client |
 | `npm test` | Run server and client tests |
-| `npm run verify-bundle -- <bundle.json> [file]` | Check a signature bundle and its file from the command line (see [Verify a bundle without the browser](#verify-a-bundle-without-the-browser)) |
+| `npm run verify-bundle -- <bundle.json> [file] [--known-keys keys.json]` | Check a signature bundle and its file from the command line (see [Verify a bundle without the browser](#verify-a-bundle-without-the-browser)) |
 
 ## How the agreement sample and API work
 
@@ -183,9 +192,9 @@ npm test
 
 Server tests (Vitest and Supertest) cover key generation, canonical hashing, sign and verify for both key types, the full create, sign and verify flow, tamper detection on title and text, validation limits and error responses, all against an in-memory database. Client tests (React Testing Library) cover the agreements list, create and sign dialogs, the tamper tester and the verification result, plus the demo data layer and Web Crypto helpers. No test uses real timers or sleeps.
 
-The client suite also checks local key persistence, binary and empty files, fixed public signature vectors, metadata tampering, multiple signers, bundle round trips, storage failures, recovery and mode isolation. Accessibility checks (axe-core through vitest-axe, WCAG 2 A and AA rules) cover the signing workspace, verification results, import dialog, mode switcher and existing agreement screens. Real-browser checks cover color contrast, three viewport widths, downloads and server-stopped reloads.
+The client suite also checks local key persistence, binary and empty files, fixed public signature vectors, metadata tampering, multiple signers, bundle round trips, known keys (saving, renaming, removal, export, unreadable saved entries), storage failures, recovery and mode isolation. Accessibility checks (axe-core through vitest-axe, WCAG 2 A and AA rules) cover the signing workspace, verification results, import dialog, mode switcher and existing agreement screens. Real-browser checks cover color contrast, three viewport widths, downloads and server-stopped reloads.
 
-The command line verifier is tested against bundles signed by the browser code and against the fixed vector: matching files, changed size or content, renamed files, changed signer records and signatures, keys off the curve or with private material, JSON output and every exit code, including a run as a separate Node process.
+The command line verifier is tested against bundles signed by the browser code and against the fixed vector: matching files, changed size or content, renamed files, changed signer records and signatures, keys off the curve or with private material, JSON output and every exit code, including a run as a separate Node process. Known keys files exported by the browser code are read by the script, with labels, renamed signers, `--require-known` and invalid files covered.
 
 ## Deployment
 
