@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event';
 import { LocalSigning, type LocalSigningWorkspace } from '../local/LocalSigning.js';
 import { createIdentity, keyFingerprint, parseBundle, serializeBundle, signFile, verifyFile, type SignatureBundle } from '../local/signatures.js';
+import { parseKnownKeysFile } from '../local/knownKeys.js';
 import { axe } from './axe.js';
 
 const storage = vi.hoisted(() => {
@@ -396,7 +397,7 @@ describe('local signing workspace', () => {
     await user.click(screen.getByRole('button', { name: 'Clear workspace' }));
     expect(storage.save).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Clear workspace' }));
-    await screen.findByText('Signature bundles cleared. Your signing identity was kept.');
+    await screen.findByText('Signature bundles cleared. Your signing identity and known keys were kept.');
     expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('Export the bundles you need first.'));
     expect(storage.save.mock.calls[0][0]).toEqual({ version: 1, identity, bundles: [] });
     expect(screen.getByText('0 saved bundles')).toBeInTheDocument();
@@ -692,5 +693,139 @@ describe('local signing workspace', () => {
       expect(region).toHaveAttribute('tabindex', '0');
       expect(region.getAttribute('aria-label')).toBeTruthy();
     }
+  });
+});
+
+describe('known keys', () => {
+  const grouped = (value: string) => value.match(/.{1,4}/g)!.join(' ');
+
+  it('saves a signer key after the comparison is confirmed and names it in signatures and the verification result', async () => {
+    const user = userEvent.setup();
+    const { file, bundle } = await fixture();
+    const identity = await createIdentity('Bob');
+    const aliceKey = await keyFingerprint(bundle.signatures[0].publicKeyJwk);
+    await openWorkspace({ version: 1, identity, bundles: [bundle] });
+    expect(await screen.findByText('Unknown key')).toBeInTheDocument();
+    expect(screen.getByText('0 known keys')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export known keys' })).toBeDisabled();
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: 'Save the key of Alice as a known key' }));
+    await screen.findByText('Key saved as Alice.');
+    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining(`comparing the fingerprint ${grouped(aliceKey)} with Alice`));
+    const saved: LocalSigningWorkspace = storage.save.mock.calls[0][0];
+    expect(saved.knownKeys).toEqual([{ name: 'Alice', fingerprint: aliceKey, addedAt: expect.any(String) }]);
+    expect(saved.identity?.privateKey).toBe(identity.privateKey);
+    expect(saved.bundles).toEqual([bundle]);
+    expect(screen.getByText('1 known key')).toBeInTheDocument();
+    expect(screen.getByText('Known key: Alice')).toBeInTheDocument();
+    expect(screen.queryByText('Unknown key')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /as a known key/ })).not.toBeInTheDocument();
+    await user.upload(screen.getByLabelText('Choose file'), file);
+    await user.click(screen.getByRole('button', { name: 'Verify file' }));
+    await screen.findByText('File and signatures verified');
+    expect(screen.getAllByText('Known key: Alice')).toHaveLength(2);
+  });
+
+  it('saves nothing when the comparison is cancelled', async () => {
+    const user = userEvent.setup();
+    const { bundle } = await fixture();
+    await openWorkspace({ version: 1, bundles: [bundle] });
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await user.click(await screen.findByRole('button', { name: 'Save the key of Alice as a known key' }));
+    expect(storage.save).not.toHaveBeenCalled();
+    expect(screen.getByText('Unknown key')).toBeInTheDocument();
+  });
+
+  it('shows the saved name when a bundle names the signer differently, and forgets a removed key', async () => {
+    const user = userEvent.setup();
+    const { bundle } = await fixture();
+    const aliceKey = await keyFingerprint(bundle.signatures[0].publicKeyJwk);
+    await openWorkspace({ version: 1, bundles: [bundle], knownKeys: [{ name: 'Alice Lind', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' }] });
+    expect(await screen.findByText('Known key: Alice Lind')).toBeInTheDocument();
+    expect(screen.getByText('The bundle names this signer Alice.')).toBeInTheDocument();
+    expect(screen.getByText(grouped(aliceKey), { selector: '.local-known-key .mono' })).toBeInTheDocument();
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: 'Remove known key Alice Lind' }));
+    await screen.findByText('Known key Alice Lind removed.');
+    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('will show as unknown again'));
+    expect(storage.save.mock.calls[0][0].knownKeys).toEqual([]);
+    expect(screen.getByText('Unknown key')).toBeInTheDocument();
+    expect(screen.getByText('0 known keys')).toBeInTheDocument();
+  });
+
+  it('labels signatures by the user\'s own key and offers no save for them', async () => {
+    const user = userEvent.setup();
+    const alice = await createIdentity('Alice');
+    const file = binaryFile();
+    await openWorkspace({ version: 1, identity: alice, bundles: [await signFile(file, alice)] });
+    expect(await screen.findByText('Your signing key')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /as a known key/ })).not.toBeInTheDocument();
+    await user.upload(screen.getByLabelText('Choose file'), file);
+    await user.click(screen.getByRole('button', { name: 'Verify file' }));
+    await screen.findByText('File and signatures verified');
+    expect(screen.getAllByText('Your signing key')).toHaveLength(2);
+  });
+
+  it('offers no save for the key of an invalid signature', async () => {
+    const { bundle } = await fixture();
+    const forged = structuredClone(bundle);
+    forged.signatures[0].signer = 'Forged signer';
+    await openWorkspace({ version: 1, bundles: [forged] });
+    await screen.findByText('Invalid signature. It does not authenticate this file.');
+    expect(screen.queryByRole('button', { name: /as a known key/ })).not.toBeInTheDocument();
+  });
+
+  it('exports known keys in the file format the command line verifier reads', async () => {
+    const user = userEvent.setup();
+    const { bundle } = await fixture();
+    const aliceKey = await keyFingerprint(bundle.signatures[0].publicKeyJwk);
+    const knownKeys = [{ name: 'Alice', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' }];
+    await openWorkspace({ version: 1, bundles: [bundle], knownKeys });
+    await user.click(await screen.findByRole('button', { name: 'Export known keys' }));
+    const [filename, content, type] = storage.download.mock.calls[0];
+    expect(filename).toBe('docutrust-known-keys.json');
+    expect(type).toBe('application/json');
+    expect(parseKnownKeysFile(content, filename)).toEqual(knownKeys);
+    await screen.findByText(/command line verifier reads this file with --known-keys/);
+  });
+
+  it('keeps readable known keys and blocks storage when a saved key cannot be read', async () => {
+    const { bundle } = await fixture();
+    const aliceKey = await keyFingerprint(bundle.signatures[0].publicKeyJwk);
+    await openWorkspace({ version: 1, bundles: [bundle], knownKeys: [
+      { name: 'Alice', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' },
+      { name: '', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' },
+      { name: 'Alice again', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' },
+    ] as LocalSigningWorkspace['knownKeys'] });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Saved known key 2: name must be a non-empty string.');
+    expect(alert).toHaveTextContent('Saved known key 3: this fingerprint is already in the list.');
+    expect(await screen.findByText('Known key: Alice')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove known key Alice' })).toBeDisabled();
+  });
+
+  it('reads a workspace saved before known keys as an empty list', async () => {
+    const { bundle } = await fixture();
+    await openWorkspace({ version: 1, bundles: [bundle] });
+    expect(await screen.findByText('Unknown key')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('has no axe violations with known, unknown and own keys', async () => {
+    const user = userEvent.setup();
+    const { file, bundle } = await fixture();
+    const bob = await createIdentity('Bob');
+    const carol = await createIdentity('Carol');
+    const withBob = await signFile(file, bob, bundle);
+    const signed = await signFile(file, carol, withBob);
+    const aliceKey = await keyFingerprint(bundle.signatures[0].publicKeyJwk);
+    const view = await openWorkspace({ version: 1, identity: bob, bundles: [signed], knownKeys: [{ name: 'Alice Lind', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' }] });
+    await screen.findByText('Known key: Alice Lind');
+    await screen.findByText('Your signing key');
+    await screen.findByText('Unknown key');
+    await user.upload(screen.getByLabelText('Choose file'), file);
+    await user.click(screen.getByRole('button', { name: 'Verify file' }));
+    await screen.findByText('File and signatures verified');
+    expect(await axe(view.container)).toHaveNoViolations();
   });
 });

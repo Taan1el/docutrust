@@ -1,16 +1,19 @@
 import { useEffect, useId, useRef, useState, type DragEvent, type FormEvent, type RefObject } from 'react';
-import { Check, Copy, Download, FileCheck2, FileUp, KeyRound, PenLine, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
+import { BadgeCheck, Check, Copy, Download, FileCheck2, FileUp, KeyRound, PenLine, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
 import { formatTimestamp } from '../utils/format.js';
 import { downloadFile } from './files.js';
 import { readDurability, requestDurability, type StorageDurability } from './durability.js';
 import { loadWorkspaceSnapshot, saveWorkspace, WorkspaceConflictError } from './workspace.js';
 import { checkFileSize, createIdentity, describeFile, formatFingerprint, keyFingerprint, MAX_BUNDLE_BYTES, MAX_FILE_BYTES, parseBundle, serializeBundle, signFile, validatePublicKeyJwk, verifyFacts, verifyFile, verifySignatures, type SignatureBundle, type SignatureCheck, type SigningIdentity } from './signatures.js';
+import { addKnownKey, findKnownKey, mergeKnownKeys, parseKnownKey, removeKnownKey, serializeKnownKeys, type KnownKey } from './knownKeys.js';
 import './signing.css';
 
 export interface LocalSigningWorkspace {
   version: 1;
   identity?: SigningIdentity;
   bundles: SignatureBundle[];
+  /** Fingerprints the user compared with their owner and saved under a name. Missing in workspaces saved before known keys. */
+  knownKeys?: KnownKey[];
 }
 
 type FileVerification = Awaited<ReturnType<typeof verifyFile>>;
@@ -56,7 +59,18 @@ function restoreWorkspace(value: unknown): { workspace: LocalSigningWorkspace; w
     try { bundles.push(parseBundle(JSON.stringify(bundle), `Saved bundle ${index + 1}`)); }
     catch (reason) { warnings.push(errorMessage(reason)); }
   });
-  return { workspace: { version: 1, ...(identity ? { identity } : {}), bundles }, warnings };
+  const knownKeys: KnownKey[] = [];
+  if (saved.knownKeys !== undefined) {
+    if (!Array.isArray(saved.knownKeys)) warnings.push('Saved known keys could not be read.');
+    else saved.knownKeys.forEach((entry, index) => {
+      try {
+        const key = parseKnownKey(entry, `Saved known key ${index + 1}`);
+        if (knownKeys.some((item) => item.fingerprint === key.fingerprint)) throw new Error(`Saved known key ${index + 1}: this fingerprint is already in the list.`);
+        knownKeys.push(key);
+      } catch (reason) { warnings.push(errorMessage(reason)); }
+    });
+  }
+  return { workspace: { version: 1, ...(identity ? { identity } : {}), bundles, ...(knownKeys.length ? { knownKeys } : {}) }, warnings };
 }
 
 function bundleKey(bundle: SignatureBundle): string {
@@ -112,6 +126,24 @@ function KeyFingerprint({ jwk, fingerprint, label, onCopy }: KeyFingerprintProps
       : <p className="local-fingerprint-label">Not available for this key.</p>}
     {onCopy && value && <button type="button" className="btn btn-secondary local-copy" aria-label={`Copy key fingerprint for ${label}`} onClick={() => onCopy(value)}><Copy size={16} strokeWidth={1.75} aria-hidden="true" />Copy</button>}
   </div>;
+}
+
+interface KeyStatusProps {
+  fingerprint: string | undefined;
+  signer: string;
+  knownKeys: readonly KnownKey[];
+  ownFingerprint: string | null;
+}
+
+/** Says whether a signature's key is the user's own, a known key, or unknown. Signer names in a bundle are chosen by the signer. */
+function KeyStatus({ fingerprint, signer, knownKeys, ownFingerprint }: KeyStatusProps) {
+  if (!fingerprint) return null;
+  if (fingerprint === ownFingerprint) return <p className="local-key-status local-ok">Your signing key</p>;
+  const known = findKnownKey(knownKeys, fingerprint);
+  if (!known) return <p className="local-key-status local-warn">Unknown key</p>;
+  return <p className="local-key-status local-ok">Known key: {known.name}
+    {known.name !== signer && <span className="cell-sub local-key-alias">The bundle names this signer {signer}.</span>}
+  </p>;
 }
 
 interface ImportDialogProps {
@@ -213,6 +245,7 @@ export function LocalSigning() {
   const [dragging, setDragging] = useState(false);
   const [durability, setDurability] = useState<StorageDurability | null>(null);
   const [checks, setChecks] = useState<{ bundle: SignatureBundle; results: SignatureCheck[] } | null>(null);
+  const [ownFingerprint, setOwnFingerprint] = useState<string | null>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
   const exportButtonRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -221,6 +254,15 @@ export function LocalSigning() {
   const identity = workspace.identity;
   const disabled = loading || busy;
   const signatureChecks = checks && checks.bundle === selectedBundle ? checks.results : null;
+  const knownKeys = workspace.knownKeys ?? [];
+
+  useEffect(() => {
+    setOwnFingerprint(null);
+    if (!identity) return;
+    let active = true;
+    keyFingerprint(identity.publicKeyJwk).then((value) => { if (active) setOwnFingerprint(value); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [identity]);
 
   useEffect(() => {
     if (!identity) { setDurability(null); return; }
@@ -409,6 +451,29 @@ export function LocalSigning() {
     });
   }
 
+  function saveKnownKey(signer: string, fingerprint: string) {
+    if (!window.confirm(`Save this key as ${signer}? Do this only after comparing the fingerprint ${formatFingerprint(fingerprint)} with ${signer} through another channel, such as a call or a message you already trust.`)) return;
+    void run(async () => {
+      const saved = await store({ ...workspace, knownKeys: addKnownKey(knownKeys, signer, fingerprint) });
+      setStatus(saved ? `Key saved as ${signer}.` : `Key saved as ${signer} for this session.`);
+    });
+  }
+
+  function forgetKnownKey(key: KnownKey) {
+    if (!window.confirm(`Remove the known key ${key.name}? Its signatures stay valid, but the key will show as unknown again.`)) return;
+    void run(async () => {
+      const saved = await store({ ...workspace, knownKeys: removeKnownKey(knownKeys, key.fingerprint) });
+      setStatus(saved ? `Known key ${key.name} removed.` : `Known key ${key.name} removed for this session.`);
+    });
+  }
+
+  function exportKnownKeys() {
+    try {
+      downloadFile('docutrust-known-keys.json', serializeKnownKeys(knownKeys), 'application/json');
+      setStatus('Known keys exported. The command line verifier reads this file with --known-keys.');
+    } catch (reason) { setError(errorMessage(reason)); }
+  }
+
   async function copyFingerprint(fingerprint: string) {
     try { await navigator.clipboard.writeText(fingerprint); setError(''); setStatus('Key fingerprint copied.'); }
     catch { setError('This browser did not allow copying. Select the fingerprint text and copy it.'); }
@@ -444,11 +509,11 @@ export function LocalSigning() {
         <button ref={exportButtonRef} id={`${id}-export`} type="button" className="btn btn-secondary" disabled={disabled || !selectedBundle} onClick={exportBundle}><Download size={16} strokeWidth={1.75} aria-hidden="true" />Export bundle</button>
         <button type="button" className="btn btn-secondary" disabled={disabled || storageReadBlocked || !selectedBundle} onClick={deleteSelectedBundle}><Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />Delete bundle</button>
         {workspace.bundles.length > 0 && <button type="button" className="btn btn-secondary" disabled={disabled || storageReadBlocked} onClick={() => {
-          if (!window.confirm('Clear all signature bundles from this browser? Export the bundles you need first. Your signing identity will be kept.')) return;
+          if (!window.confirm('Clear all signature bundles from this browser? Export the bundles you need first. Your signing identity and known keys will be kept.')) return;
           void run(async () => {
             const saved = await store({ ...workspace, bundles: [] });
             chooseBundle(null);
-            setStatus(saved ? 'Signature bundles cleared. Your signing identity was kept.' : 'Signature bundles cleared for this session. Your signing identity was kept.');
+            setStatus(saved ? 'Signature bundles cleared. Your signing identity and known keys were kept.' : 'Signature bundles cleared for this session. Your signing identity and known keys were kept.');
           });
         }}><Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />Clear workspace</button>}
       </div>
@@ -467,7 +532,8 @@ export function LocalSigning() {
         const merged = mergeBundle(index >= 0 ? bundles[index] : undefined, sessionBundle, 'Session signature bundle');
         if (index >= 0) bundles[index] = merged; else bundles.push(merged);
       }
-      setWorkspace({ ...saved.workspace, bundles }); chooseBundle(bundles[0] ?? null);
+      const mergedKeys = mergeKnownKeys(saved.workspace.knownKeys ?? [], knownKeys);
+      setWorkspace({ ...saved.workspace, bundles, ...(mergedKeys.length ? { knownKeys: mergedKeys } : {}) }); chooseBundle(bundles[0] ?? null);
       workspaceRevisionRef.current = snapshot.revision;
       setStorageReadBlocked(false); setStorageError('');
       setStatus('Saved browser workspace loaded. Storage changes are available again.');
@@ -549,9 +615,13 @@ export function LocalSigning() {
           <section aria-labelledby={`${id}-signatures-title`}>
             <h3 id={`${id}-signatures-title`} className="panel-heading">Signatures</h3>
             {!selectedBundle ? <p className="form-note">No signatures yet.</p> : <ul className="dense-list">{selectedBundle.signatures.map((signature, index) => {
-              const invalid = signatureChecks?.[index] && !signatureChecks[index].valid;
+              const check = signatureChecks?.[index];
+              const invalid = check && !check.valid;
+              const savable = check?.valid && check.fingerprint && check.fingerprint !== ownFingerprint && !findKnownKey(knownKeys, check.fingerprint) ? check.fingerprint : null;
               return <li key={`${signature.signature}:${index}`} className="sig-block"><p className="sig-ink">{signature.signer}</p><p className="cell-sub mono">{formatTimestamp(signature.signedAt)}</p>
                 <KeyFingerprint jwk={signature.publicKeyJwk} label={signature.signer} onCopy={(value) => void copyFingerprint(value)} />
+                <KeyStatus fingerprint={check?.fingerprint} signer={signature.signer} knownKeys={knownKeys} ownFingerprint={ownFingerprint} />
+                {savable && <button type="button" className="btn btn-secondary local-full-width" disabled={disabled || storageReadBlocked} aria-label={`Save the key of ${signature.signer} as a known key`} onClick={() => saveKnownKey(signature.signer, savable)}><BadgeCheck size={16} strokeWidth={1.75} aria-hidden="true" />Save as known key</button>}
                 {invalid && <><p className="local-bad local-invalid-note">Invalid signature. It does not authenticate this file.</p>
                   <button type="button" className="btn btn-secondary local-full-width" disabled={disabled || storageReadBlocked} aria-label={`Remove invalid signature by ${signature.signer}`} onClick={() => removeSignature(index)}><Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />Remove</button></>}
               </li>;
@@ -564,8 +634,21 @@ export function LocalSigning() {
               <p className={`local-result-line ${verified ? 'local-ok' : 'local-bad'}`}><span className={`status-dot ${verified ? 'ok' : 'bad'}`} aria-hidden="true" />{verified ? 'File and signatures verified' : 'Verification failed'}</p>
               <p className="form-note">{verification.matchesFile ? 'File size and bytes match the bundle.' : !verification.sizeMatches ? `File size differs: the selected file is ${file ? byteLabel(file.size) : 'a different size'} and the bundle expects ${byteLabel(selectedBundle?.file.size ?? 0)}.` : 'File content differs: the SHA-256 hash of the selected file does not match the bundle.'}</p>
               {!verification.nameMatches && selectedBundle && <p className="form-note local-warn">File name differs from the signed name: {selectedBundle.file.name}</p>}
-              <ul className="dense-list">{verification.signatures.map((signature, index) => <li key={index} className="verify-row"><p className="dense-name local-wrap">{signature.signer}</p><p className={signature.valid ? 'local-ok' : 'local-bad'}>{signature.valid ? 'Signature valid' : 'Signature fails'}</p>{signature.error && <p className="cell-sub">{signature.error}</p>}<KeyFingerprint fingerprint={signature.fingerprint} label={signature.signer} /></li>)}</ul>
+              <ul className="dense-list">{verification.signatures.map((signature, index) => <li key={index} className="verify-row"><p className="dense-name local-wrap">{signature.signer}</p><p className={signature.valid ? 'local-ok' : 'local-bad'}>{signature.valid ? 'Signature valid' : 'Signature fails'}</p>{signature.error && <p className="cell-sub">{signature.error}</p>}<KeyFingerprint fingerprint={signature.fingerprint} label={signature.signer} /><KeyStatus fingerprint={signature.fingerprint} signer={signature.signer} knownKeys={knownKeys} ownFingerprint={ownFingerprint} /></li>)}</ul>
             </div>}
+          </section>
+
+          <section className="local-known-keys" aria-labelledby={`${id}-known-title`}>
+            <h3 id={`${id}-known-title`} className="panel-heading">Known keys</h3>
+            <p className="tally">{knownKeys.length} known {knownKeys.length === 1 ? 'key' : 'keys'}</p>
+            {knownKeys.length === 0 ? <p className="form-note">After comparing a signer's fingerprint with them, save their key from the signature list. Their signatures then show the name you saved.</p>
+              : <ul className="dense-list">{knownKeys.map((key) => <li key={key.fingerprint} className="local-known-key">
+                <p className="dense-name local-wrap">{key.name}</p>
+                <p className="mono local-fingerprint-value">{formatFingerprint(key.fingerprint)}</p>
+                <p className="cell-sub">Saved {formatTimestamp(key.addedAt)}</p>
+                <button type="button" className="btn btn-secondary local-copy" disabled={disabled || storageReadBlocked} aria-label={`Remove known key ${key.name}`} onClick={() => forgetKnownKey(key)}><Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />Remove</button>
+              </li>)}</ul>}
+            <button type="button" className="btn btn-secondary local-full-width" disabled={disabled || knownKeys.length === 0} onClick={exportKnownKeys}><Download size={16} strokeWidth={1.75} aria-hidden="true" />Export known keys</button>
           </section>
           <p className="local-key-boundary">Signatures prove a file matches what a key signed. They do not prove who owns the key. Compare the key fingerprint with the signer through another channel, such as a call or a message you already trust.</p>
         </aside>
