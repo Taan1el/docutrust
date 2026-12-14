@@ -5,7 +5,7 @@ import { downloadFile } from './files.js';
 import { readDurability, requestDurability, type StorageDurability } from './durability.js';
 import { loadWorkspaceSnapshot, saveWorkspace, WorkspaceConflictError } from './workspace.js';
 import { checkFileSize, createIdentity, describeFile, formatFingerprint, keyFingerprint, MAX_BUNDLE_BYTES, MAX_FILE_BYTES, parseBundle, serializeBundle, signFile, validatePublicKeyJwk, verifyFacts, verifyFile, verifySignatures, type SignatureBundle, type SignatureCheck, type SigningIdentity } from './signatures.js';
-import { addKnownKey, findKnownKey, mergeKnownKeys, parseKnownKey, removeKnownKey, serializeKnownKeys, type KnownKey } from './knownKeys.js';
+import { addKnownKey, findKnownKey, MAX_KNOWN_KEYS_BYTES, mergeKnownKeys, parseKnownKey, parseKnownKeysFile, planKnownKeysImport, removeKnownKey, serializeKnownKeys, type KnownKeyConflict, type KnownKey } from './knownKeys.js';
 import './signing.css';
 
 export interface LocalSigningWorkspace {
@@ -135,6 +135,17 @@ interface KeyStatusProps {
   ownFingerprint: string | null;
 }
 
+function countKeys(count: number): string {
+  return `${count} known ${count === 1 ? 'key' : 'keys'}`;
+}
+
+/** Names that stayed as the user saved them although the imported file names the key differently. */
+function keptNames(conflicts: readonly KnownKeyConflict[]): string {
+  if (!conflicts.length) return '';
+  const list = conflicts.map((conflict) => `${conflict.savedName} (the file says ${conflict.fileName})`).join(', ');
+  return ` Saved names are kept for ${list}. To use a name from the file, remove the saved key and import again.`;
+}
+
 /** Says whether a signature's key is the user's own, a known key, or unknown. Signer names in a bundle are chosen by the signer. */
 function KeyStatus({ fingerprint, signer, knownKeys, ownFingerprint }: KeyStatusProps) {
   if (!fingerprint) return null;
@@ -249,6 +260,7 @@ export function LocalSigning() {
   const importButtonRef = useRef<HTMLButtonElement>(null);
   const exportButtonRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const knownKeysInputRef = useRef<HTMLInputElement>(null);
   const workspaceRevisionRef = useRef(0);
   const selectedBundle = workspace.bundles.find((bundle) => bundleKey(bundle) === selectedKey) ?? null;
   const identity = workspace.identity;
@@ -467,6 +479,21 @@ export function LocalSigning() {
     });
   }
 
+  function importKnownKeys(chosen: File | null) {
+    if (knownKeysInputRef.current) knownKeysInputRef.current.value = '';
+    if (!chosen) return;
+    void run(async () => {
+      if (chosen.size > MAX_KNOWN_KEYS_BYTES) throw new Error(`${chosen.name}: known keys file must be at most 256 KiB.`);
+      const plan = planKnownKeysImport(knownKeys, parseKnownKeysFile(await chosen.text(), chosen.name));
+      const kept = keptNames(plan.conflicts);
+      const unchanged = plan.unchanged ? ` ${countKeys(plan.unchanged)} ${plan.unchanged === 1 ? 'is' : 'are'} already saved under the same name.` : '';
+      if (!plan.added.length) { setStatus(`${chosen.name} has no new keys.${unchanged}${kept}`); return; }
+      if (!window.confirm(`Import ${countKeys(plan.added.length)} from ${chosen.name}? Import only a file you trust, such as your own export from another browser. Signatures by these keys will show the names in the file.${unchanged}${kept}`)) return;
+      const saved = await store({ ...workspace, knownKeys: plan.result });
+      setStatus(`Imported ${countKeys(plan.added.length)} from ${chosen.name}${saved ? '' : ' for this session'}.${kept}`);
+    });
+  }
+
   function exportKnownKeys() {
     try {
       downloadFile('docutrust-known-keys.json', serializeKnownKeys(knownKeys), 'application/json');
@@ -648,6 +675,8 @@ export function LocalSigning() {
                 <p className="cell-sub">Saved {formatTimestamp(key.addedAt)}</p>
                 <button type="button" className="btn btn-secondary local-copy" disabled={disabled || storageReadBlocked} aria-label={`Remove known key ${key.name}`} onClick={() => forgetKnownKey(key)}><Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />Remove</button>
               </li>)}</ul>}
+            <input ref={knownKeysInputRef} type="file" name="known-keys-file" accept=".json,application/json" hidden onChange={(event) => importKnownKeys(event.target.files?.[0] ?? null)} />
+            <button type="button" className="btn btn-secondary local-full-width" disabled={disabled || storageReadBlocked} onClick={() => knownKeysInputRef.current?.click()}><Upload size={16} strokeWidth={1.75} aria-hidden="true" />Import known keys</button>
             <button type="button" className="btn btn-secondary local-full-width" disabled={disabled || knownKeys.length === 0} onClick={exportKnownKeys}><Download size={16} strokeWidth={1.75} aria-hidden="true" />Export known keys</button>
           </section>
           <p className="local-key-boundary">Signatures prove a file matches what a key signed. They do not prove who owns the key. Compare the key fingerprint with the signer through another channel, such as a call or a message you already trust.</p>

@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event';
 import { LocalSigning, type LocalSigningWorkspace } from '../local/LocalSigning.js';
 import { createIdentity, keyFingerprint, parseBundle, serializeBundle, signFile, verifyFile, type SignatureBundle } from '../local/signatures.js';
-import { parseKnownKeysFile } from '../local/knownKeys.js';
+import { parseKnownKeysFile, serializeKnownKeys } from '../local/knownKeys.js';
 import { axe } from './axe.js';
 
 const storage = vi.hoisted(() => {
@@ -802,6 +802,76 @@ describe('known keys', () => {
     expect(alert).toHaveTextContent('Saved known key 3: this fingerprint is already in the list.');
     expect(await screen.findByText('Known key: Alice')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove known key Alice' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Import known keys' })).toBeDisabled();
+  });
+
+  const keysFile = (keys: Parameters<typeof serializeKnownKeys>[0], name = 'team-keys.json') => jsonFile(serializeKnownKeys(keys), name);
+  const chooseKnownKeys = (container: HTMLElement, file: File) => fireEvent.change(knownKeysInput(container), { target: { files: [file] } });
+  const knownKeysInput = (container: HTMLElement) => container.querySelector<HTMLInputElement>('input[name="known-keys-file"]')!;
+
+  it('imports a known keys file after confirmation and keeps saved names on conflicts', async () => {
+    const user = userEvent.setup();
+    const { bundle } = await fixture();
+    const aliceKey = await keyFingerprint(bundle.signatures[0].publicKeyJwk);
+    const bob = await keyFingerprint((await createIdentity('Bob')).publicKeyJwk);
+    const carol = await keyFingerprint((await createIdentity('Carol')).publicKeyJwk);
+    const view = await openWorkspace({ version: 1, bundles: [bundle], knownKeys: [
+      { name: 'Alice Lind', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' },
+      { name: 'Bob', fingerprint: bob, addedAt: '2026-12-01T10:00:00.000Z' },
+    ] });
+    await screen.findByText('Known key: Alice Lind');
+    const click = vi.spyOn(knownKeysInput(view.container), 'click');
+    await user.click(screen.getByRole('button', { name: 'Import known keys' }));
+    expect(click).toHaveBeenCalled();
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    chooseKnownKeys(view.container, keysFile([
+      { name: 'Alice', fingerprint: aliceKey, addedAt: '2026-12-05T10:00:00.000Z' },
+      { name: 'Bob', fingerprint: bob, addedAt: '2026-12-05T10:00:00.000Z' },
+      { name: 'Carol', fingerprint: carol, addedAt: '2026-12-05T10:00:00.000Z' },
+    ]));
+    const status = await screen.findByText(/^Imported 1 known key from team-keys.json\./);
+    expect(status).toHaveTextContent('Saved names are kept for Alice Lind (the file says Alice).');
+    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('Import 1 known key from team-keys.json? Import only a file you trust'));
+    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('1 known key is already saved under the same name.'));
+    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('remove the saved key and import again'));
+    expect(storage.save.mock.calls[0][0].knownKeys.map((key: { name: string }) => key.name)).toEqual(['Carol', 'Alice Lind', 'Bob']);
+    expect(screen.getByText('3 known keys')).toBeInTheDocument();
+    expect(screen.getByText('Known key: Alice Lind')).toBeInTheDocument();
+    expect(knownKeysInput(view.container).value).toBe('');
+  });
+
+  it('saves nothing when the import is cancelled, and says when a file has no new keys', async () => {
+    const { bundle } = await fixture();
+    const aliceKey = await keyFingerprint(bundle.signatures[0].publicKeyJwk);
+    const view = await openWorkspace({ version: 1, bundles: [bundle] });
+    await screen.findByText('Unknown key');
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const alice = { name: 'Alice', fingerprint: aliceKey, addedAt: '2026-12-05T10:00:00.000Z' };
+    chooseKnownKeys(view.container, keysFile([alice]));
+    await waitFor(() => expect(window.confirm).toHaveBeenCalled());
+    expect(storage.save).not.toHaveBeenCalled();
+    expect(screen.getByText('Unknown key')).toBeInTheDocument();
+
+    vi.mocked(window.confirm).mockReturnValue(true);
+    chooseKnownKeys(view.container, keysFile([alice]));
+    await screen.findByText('Known key: Alice');
+    vi.mocked(window.confirm).mockClear();
+    chooseKnownKeys(view.container, keysFile([alice], 'again.json'));
+    await screen.findByText('again.json has no new keys. 1 known key is already saved under the same name.');
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(storage.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an unreadable known keys file and changes nothing', async () => {
+    const { bundle } = await fixture();
+    const view = await openWorkspace({ version: 1, bundles: [bundle] });
+    await screen.findByText('Unknown key');
+    const confirmation = vi.spyOn(window, 'confirm');
+    chooseKnownKeys(view.container, jsonFile('{"format":"docutrust-bundle","version":1}', 'wrong.json'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('wrong.json: format must be "docutrust-known-keys".');
+    expect(confirmation).not.toHaveBeenCalled();
+    expect(storage.save).not.toHaveBeenCalled();
+    expect(screen.getByText('0 known keys')).toBeInTheDocument();
   });
 
   it('reads a workspace saved before known keys as an empty list', async () => {
