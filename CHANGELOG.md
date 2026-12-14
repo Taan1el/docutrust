@@ -12,18 +12,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `--known-keys <file>` names each key from that exported list in the command line verifier, and `--require-known` fails unless every signature comes from a known key. The JSON output adds `knownKey` and `allKnown`.
 - **Import known keys** reads an exported known keys file into the signing workspace. New keys are added after a confirmation; a key already saved under another name keeps the saved name and both names are shown. An invalid file, or one that would take the list past 500 keys, changes nothing and says why.
 
-## [1.1.0] - 2026-10-05
-
-### Added
-- A test that checks every scrollable container (the agreement text and the dialog bodies) can be reached by keyboard and has a role and a name.
-- Automated accessibility tests for the agreement sheet, the new agreement dialog and the tamper tester, using axe-core with the WCAG 2 A and AA rules. Color contrast is left out of these tests because jsdom cannot compute colors; it is checked separately.
-
-### Fixed
-- The bodies of the new agreement and signing dialogs can now be scrolled with the keyboard and are announced as named regions.
-
-### Changed
-- New visual identity built around paper and ink: a parchment desk, the open agreement shown as a white sheet in a serif face, and a margin column on the right holding signature blocks and the verification result. Agreements now sit in a slim list on the left, the tamper tester and audit trail sit under the sheet, and hashes and signatures are set in a typewriter face. The overview strip and table are gone; a one-line tally replaces them. Behavior and features are unchanged.
-
 ## [1.1.1] - 2026-11-14
 
 ### Fixed
@@ -36,6 +24,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A signing key can no longer sign the same bundle twice.
 - The offline cache no longer keeps serving an old page. Pages load from the network first with the saved copy as the offline fallback, precaching bypasses the HTTP cache, and a quiet notice with a Reload button appears when a new version is ready.
 - Downloads no longer risk being cancelled because the file link was released immediately. The link now stays valid for two seconds.
+
+## [1.1.0] - 2026-10-05
+
+### Added
+- A test that checks every scrollable container (the agreement text and the dialog bodies) can be reached by keyboard and has a role and a name.
+- Automated accessibility tests for the agreement sheet, the new agreement dialog and the tamper tester, using axe-core with the WCAG 2 A and AA rules. Color contrast is left out of these tests because jsdom cannot compute colors; it is checked separately.
+
+### Fixed
+- The bodies of the new agreement and signing dialogs can now be scrolled with the keyboard and are announced as named regions.
+
+### Changed
+- New visual identity built around paper and ink: a parchment desk, the open agreement shown as a white sheet in a serif face, and a margin column on the right holding signature blocks and the verification result. Agreements now sit in a slim list on the left, the tamper tester and audit trail sit under the sheet, and hashes and signatures are set in a typewriter face. The overview strip and table are gone; a one-line tally replaces them. Behavior and features are unchanged.
 
 ## [1.0.0] - 2026-10-02
 
