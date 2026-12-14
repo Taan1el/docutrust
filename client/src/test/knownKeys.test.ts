@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addKnownKey, findKnownKey, MAX_KNOWN_KEYS, mergeKnownKeys, parseKnownKey, parseKnownKeysFile, removeKnownKey, serializeKnownKeys, type KnownKey } from '../local/knownKeys.js';
+import { addKnownKey, findKnownKey, MAX_KNOWN_KEYS, mergeKnownKeys, parseKnownKey, parseKnownKeysFile, planKnownKeysImport, removeKnownKey, serializeKnownKeys, type KnownKey } from '../local/knownKeys.js';
 
 const printA = 'A'.repeat(42) + 'g';
 const printB = 'b_-' + '9'.repeat(40);
@@ -59,5 +59,29 @@ describe('known keys', () => {
     const saved = [alice, { name: 'Bob', fingerprint: printB, addedAt: at }];
     const session = [{ ...alice, name: 'Alice Lind' }];
     expect(mergeKnownKeys(saved, session).map((key) => key.name)).toEqual(['Alice Lind', 'Bob']);
+  });
+
+  it('plans an import by fingerprint and never replaces a saved name', () => {
+    const printC = 'c'.repeat(43);
+    const saved = [alice, { name: 'Bob', fingerprint: printB, addedAt: at }];
+    const later = '2026-12-10T08:00:00.000Z';
+    const plan = planKnownKeysImport(saved, [
+      { name: 'Alice', fingerprint: printA, addedAt: later },
+      { name: 'Robert', fingerprint: printB, addedAt: later },
+      { name: 'Carol', fingerprint: printC, addedAt: later },
+    ]);
+    expect(plan.added).toEqual([{ name: 'Carol', fingerprint: printC, addedAt: later }]);
+    expect(plan.unchanged).toBe(1);
+    expect(plan.conflicts).toEqual([{ fingerprint: printB, savedName: 'Bob', fileName: 'Robert' }]);
+    expect(plan.result.map((key) => key.name)).toEqual(['Carol', 'Alice', 'Bob']);
+    expect(plan.result[1]).toBe(saved[0]);
+    expect(planKnownKeysImport([], [])).toEqual({ added: [], unchanged: 0, conflicts: [], result: [] });
+  });
+
+  it('refuses an import that would pass the limit and says how many to remove', () => {
+    const saved = Array.from({ length: MAX_KNOWN_KEYS - 1 }, (_, index) => ({ name: `Key ${index}`, fingerprint: index.toString().padStart(43, 'x'), addedAt: at }));
+    expect(planKnownKeysImport(saved, [alice]).result).toHaveLength(MAX_KNOWN_KEYS);
+    expect(() => planKnownKeysImport(saved, [alice, { name: 'Bob', fingerprint: printB, addedAt: at }])).toThrow(`Importing would make ${MAX_KNOWN_KEYS + 1} known keys. At most ${MAX_KNOWN_KEYS} can be saved, so remove 1 first.`);
+    expect(planKnownKeysImport(saved, [saved[0]]).added).toEqual([]);
   });
 });

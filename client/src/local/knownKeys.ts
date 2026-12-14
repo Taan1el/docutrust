@@ -96,3 +96,42 @@ export function mergeKnownKeys(saved: readonly KnownKey[], session: readonly Kno
   const sessionPrints = new Set(session.map((key) => key.fingerprint));
   return [...session, ...saved.filter((key) => !sessionPrints.has(key.fingerprint))].slice(0, MAX_KNOWN_KEYS);
 }
+
+export interface KnownKeyConflict {
+  fingerprint: string;
+  savedName: string;
+  fileName: string;
+}
+
+export interface KnownKeysImportPlan {
+  /** Keys whose fingerprint is not saved yet, in file order. */
+  added: KnownKey[];
+  /** Keys already saved under the same name. */
+  unchanged: number;
+  /** Keys already saved under another name. The saved name is kept. */
+  conflicts: KnownKeyConflict[];
+  /** The list after the import: new keys first, then the saved keys as they were. */
+  result: KnownKey[];
+}
+
+/**
+ * Merges a known keys file into the saved list by fingerprint. A name the user
+ * already chose is never replaced by a name from a file; conflicts are reported
+ * instead, so the user can remove the saved key and import again to take the new name.
+ */
+export function planKnownKeysImport(saved: readonly KnownKey[], incoming: readonly KnownKey[]): KnownKeysImportPlan {
+  const added: KnownKey[] = [];
+  const conflicts: KnownKeyConflict[] = [];
+  let unchanged = 0;
+  for (const key of incoming) {
+    const existing = findKnownKey(saved, key.fingerprint);
+    if (!existing) added.push({ name: key.name, fingerprint: key.fingerprint, addedAt: key.addedAt });
+    else if (existing.name === key.name) unchanged += 1;
+    else conflicts.push({ fingerprint: key.fingerprint, savedName: existing.name, fileName: key.name });
+  }
+  const total = saved.length + added.length;
+  if (total > MAX_KNOWN_KEYS) {
+    throw new Error(`Importing would make ${total} known keys. At most ${MAX_KNOWN_KEYS} can be saved, so remove ${total - MAX_KNOWN_KEYS} first.`);
+  }
+  return { added, unchanged, conflicts, result: [...added, ...saved] };
+}
