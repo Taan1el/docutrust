@@ -87,6 +87,16 @@ export function addKnownKey(keys: readonly KnownKey[], name: string, fingerprint
   return [entry, ...rest];
 }
 
+/**
+ * Gives a saved key a new name. The fingerprint, the date it was saved and its
+ * place in the list stay the same, because renaming does not mean the key was compared again.
+ */
+export function renameKnownKey(keys: readonly KnownKey[], fingerprint: string, name: string): KnownKey[] {
+  const cleaned = cleanKnownKeyName(name);
+  if (!findKnownKey(keys, fingerprint)) throw new Error('Known key: this fingerprint is not in the list.');
+  return keys.map((key) => key.fingerprint === fingerprint ? { ...key, name: cleaned } : key);
+}
+
 export function removeKnownKey(keys: readonly KnownKey[], fingerprint: string): KnownKey[] {
   return keys.filter((key) => key.fingerprint !== fingerprint);
 }
@@ -117,7 +127,7 @@ export interface KnownKeysImportPlan {
 /**
  * Merges a known keys file into the saved list by fingerprint. A name the user
  * already chose is never replaced by a name from a file; conflicts are reported
- * instead, so the user can remove the saved key and import again to take the new name.
+ * instead, so the user can rename the saved key if the name in the file is the right one.
  */
 export function planKnownKeysImport(saved: readonly KnownKey[], incoming: readonly KnownKey[]): KnownKeysImportPlan {
   const added: KnownKey[] = [];

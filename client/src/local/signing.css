@@ -81,3 +81,6 @@
 .local-known-keys > .tally { margin-bottom: 0.5rem; }
 .local-known-key { padding-block: 0.75rem; border-bottom: 1px solid var(--rule); }
 .local-known-keys > .btn { margin-top: 0.75rem; }
+.local-key-actions { display: flex; flex-wrap: wrap; gap: 0 0.5rem; }
+.local-rename { margin-top: 0.6rem; }
+.local-field-error { margin-top: 0.4rem; color: var(--bad); font-size: 13px; }

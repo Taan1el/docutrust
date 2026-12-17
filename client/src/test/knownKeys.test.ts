@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addKnownKey, findKnownKey, MAX_KNOWN_KEYS, mergeKnownKeys, parseKnownKey, parseKnownKeysFile, planKnownKeysImport, removeKnownKey, serializeKnownKeys, type KnownKey } from '../local/knownKeys.js';
+import { addKnownKey, findKnownKey, MAX_KNOWN_KEYS, mergeKnownKeys, parseKnownKey, parseKnownKeysFile, planKnownKeysImport, removeKnownKey, renameKnownKey, serializeKnownKeys, type KnownKey } from '../local/knownKeys.js';
 
 const printA = 'A'.repeat(42) + 'g';
 const printB = 'b_-' + '9'.repeat(40);
@@ -32,6 +32,16 @@ describe('known keys', () => {
     expect(() => parseKnownKeysFile('{"format":"docutrust-known-keys","version":1}')).toThrow('must be a list.');
     expect(() => parseKnownKeysFile(serializeKnownKeys([alice, { ...alice, name: 'Other' }]), 'keys.json')).toThrow('keys.json 2: this fingerprint is already in the list.');
     expect(() => parseKnownKeysFile(' '.repeat(256 * 1024 + 1))).toThrow('at most 256 KiB');
+  });
+
+  it('renames a key in place and keeps when it was saved', () => {
+    const bob: KnownKey = { name: 'Bob', fingerprint: printB, addedAt: '2026-12-02T10:00:00.000Z' };
+    const keys = [bob, alice];
+    expect(renameKnownKey(keys, printA, '  Alice Lind  ')).toEqual([bob, { ...alice, name: 'Alice Lind' }]);
+    expect(keys[1].name).toBe('Alice');
+    expect(() => renameKnownKey(keys, printA, '   ')).toThrow('Known key: name must be a non-empty string.');
+    expect(() => renameKnownKey(keys, printA, 'A'.repeat(201))).toThrow('name must be at most 200 characters.');
+    expect(() => renameKnownKey(keys, 'c'.repeat(43), 'Carol')).toThrow('Known key: this fingerprint is not in the list.');
   });
 
   it('adds, renames and removes keys, newest first', () => {

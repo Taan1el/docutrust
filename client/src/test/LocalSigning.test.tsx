@@ -753,6 +753,70 @@ describe('known keys', () => {
     expect(screen.getByText('0 known keys')).toBeInTheDocument();
   });
 
+  it('renames a known key in place and shows the new name on its signatures', async () => {
+    const user = userEvent.setup();
+    const { bundle } = await fixture();
+    const aliceKey = await keyFingerprint(bundle.signatures[0].publicKeyJwk);
+    const bob = await keyFingerprint((await createIdentity('Bob')).publicKeyJwk);
+    await openWorkspace({ version: 1, bundles: [bundle], knownKeys: [
+      { name: 'Bob', fingerprint: bob, addedAt: '2026-12-02T10:00:00.000Z' },
+      { name: 'Alice', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' },
+    ] });
+    expect(await screen.findByText('Known key: Alice')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Rename known key Alice' }));
+    const field = screen.getByLabelText('New name for Alice');
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue('Alice');
+    expect(screen.getByRole('button', { name: 'Rename known key Bob' })).toBeDisabled();
+    await user.clear(field);
+    await user.type(field, '  Alice Lind ');
+    await user.click(screen.getByRole('button', { name: 'Save name' }));
+    await screen.findByText('Known key Alice renamed to Alice Lind.');
+    expect(storage.save).toHaveBeenCalledTimes(1);
+    expect(storage.save.mock.calls[0][0].knownKeys).toEqual([
+      { name: 'Bob', fingerprint: bob, addedAt: '2026-12-02T10:00:00.000Z' },
+      { name: 'Alice Lind', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' },
+    ]);
+    expect(screen.getByText('Known key: Alice Lind')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^New name for/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rename known key Alice Lind' })).toHaveFocus());
+  });
+
+  it('asks for a name, and closes without saving on cancel, Escape or an unchanged name', async () => {
+    const user = userEvent.setup();
+    const { bundle } = await fixture();
+    const aliceKey = await keyFingerprint(bundle.signatures[0].publicKeyJwk);
+    await openWorkspace({ version: 1, bundles: [bundle], knownKeys: [{ name: 'Alice', fingerprint: aliceKey, addedAt: '2026-12-01T10:00:00.000Z' }] });
+    const rename = await screen.findByRole('button', { name: 'Rename known key Alice' });
+    await user.click(rename);
+    const field = screen.getByLabelText('New name for Alice');
+    await user.clear(field);
+    await user.click(screen.getByRole('button', { name: 'Save name' }));
+    expect(screen.getByText('Enter a name for this key.')).toBeInTheDocument();
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(field).toHaveAccessibleDescription('Enter a name for this key.');
+    expect(field).toHaveFocus();
+    await user.type(field, 'A');
+    expect(screen.queryByText('Enter a name for this key.')).not.toBeInTheDocument();
+    expect(field).not.toHaveAttribute('aria-invalid');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText('New name for Alice')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rename known key Alice' })).toHaveFocus());
+
+    await user.click(screen.getByRole('button', { name: 'Rename known key Alice' }));
+    await user.type(screen.getByLabelText('New name for Alice'), ' Lind');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByLabelText('New name for Alice')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rename known key Alice' })).toHaveFocus());
+
+    await user.click(screen.getByRole('button', { name: 'Rename known key Alice' }));
+    expect(screen.getByLabelText('New name for Alice')).toHaveValue('Alice');
+    await user.keyboard('{Enter}');
+    expect(screen.queryByLabelText('New name for Alice')).not.toBeInTheDocument();
+    expect(storage.save).not.toHaveBeenCalled();
+    expect(screen.getByText('Known key: Alice')).toBeInTheDocument();
+  });
+
   it('labels signatures by the user\'s own key and offers no save for them', async () => {
     const user = userEvent.setup();
     const alice = await createIdentity('Alice');
@@ -802,6 +866,7 @@ describe('known keys', () => {
     expect(alert).toHaveTextContent('Saved known key 3: this fingerprint is already in the list.');
     expect(await screen.findByText('Known key: Alice')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove known key Alice' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rename known key Alice' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Import known keys' })).toBeDisabled();
   });
 
@@ -833,7 +898,7 @@ describe('known keys', () => {
     expect(status).toHaveTextContent('Saved names are kept for Alice Lind (the file says Alice).');
     expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('Import 1 known key from team-keys.json? Import only a file you trust'));
     expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('1 known key is already saved under the same name.'));
-    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('remove the saved key and import again'));
+    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('To use a name from the file, rename the saved key.'));
     expect(storage.save.mock.calls[0][0].knownKeys.map((key: { name: string }) => key.name)).toEqual(['Carol', 'Alice Lind', 'Bob']);
     expect(screen.getByText('3 known keys')).toBeInTheDocument();
     expect(screen.getByText('Known key: Alice Lind')).toBeInTheDocument();
@@ -896,6 +961,11 @@ describe('known keys', () => {
     await user.upload(screen.getByLabelText('Choose file'), file);
     await user.click(screen.getByRole('button', { name: 'Verify file' }));
     await screen.findByText('File and signatures verified');
+    expect(await axe(view.container)).toHaveNoViolations();
+    await user.click(screen.getByRole('button', { name: 'Rename known key Alice Lind' }));
+    await user.clear(screen.getByLabelText('New name for Alice Lind'));
+    await user.click(screen.getByRole('button', { name: 'Save name' }));
+    await screen.findByText('Enter a name for this key.');
     expect(await axe(view.container)).toHaveNoViolations();
   });
 });

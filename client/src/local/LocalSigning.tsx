@@ -5,7 +5,7 @@ import { downloadFile } from './files.js';
 import { readDurability, requestDurability, type StorageDurability } from './durability.js';
 import { loadWorkspaceSnapshot, saveWorkspace, WorkspaceConflictError } from './workspace.js';
 import { checkFileSize, createIdentity, describeFile, formatFingerprint, keyFingerprint, MAX_BUNDLE_BYTES, MAX_FILE_BYTES, parseBundle, serializeBundle, signFile, validatePublicKeyJwk, verifyFacts, verifyFile, verifySignatures, type SignatureBundle, type SignatureCheck, type SigningIdentity } from './signatures.js';
-import { addKnownKey, findKnownKey, MAX_KNOWN_KEYS_BYTES, mergeKnownKeys, parseKnownKey, parseKnownKeysFile, planKnownKeysImport, removeKnownKey, serializeKnownKeys, type KnownKeyConflict, type KnownKey } from './knownKeys.js';
+import { addKnownKey, findKnownKey, MAX_KNOWN_KEY_NAME, MAX_KNOWN_KEYS_BYTES, mergeKnownKeys, parseKnownKey, parseKnownKeysFile, planKnownKeysImport, removeKnownKey, renameKnownKey, serializeKnownKeys, type KnownKeyConflict, type KnownKey } from './knownKeys.js';
 import './signing.css';
 
 export interface LocalSigningWorkspace {
@@ -143,7 +143,7 @@ function countKeys(count: number): string {
 function keptNames(conflicts: readonly KnownKeyConflict[]): string {
   if (!conflicts.length) return '';
   const list = conflicts.map((conflict) => `${conflict.savedName} (the file says ${conflict.fileName})`).join(', ');
-  return ` Saved names are kept for ${list}. To use a name from the file, remove the saved key and import again.`;
+  return ` Saved names are kept for ${list}. To use a name from the file, rename the saved key.`;
 }
 
 /** Says whether a signature's key is the user's own, a known key, or unknown. Signer names in a bundle are chosen by the signer. */
@@ -255,6 +255,12 @@ export function LocalSigning() {
   const [nudged, setNudged] = useState(backupSeen);
   const [dragging, setDragging] = useState(false);
   const [durability, setDurability] = useState<StorageDurability | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renameError, setRenameError] = useState('');
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  /** The fingerprint whose Rename button gets focus once the rename form closes and the workspace is idle. */
+  const renameReturnRef = useRef<string | null>(null);
   const [checks, setChecks] = useState<{ bundle: SignatureBundle; results: SignatureCheck[] } | null>(null);
   const [ownFingerprint, setOwnFingerprint] = useState<string | null>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
@@ -275,6 +281,14 @@ export function LocalSigning() {
     keyFingerprint(identity.publicKeyJwk).then((value) => { if (active) setOwnFingerprint(value); }).catch(() => undefined);
     return () => { active = false; };
   }, [identity]);
+
+  useEffect(() => {
+    if (renaming) { renameInputRef.current?.focus(); return; }
+    const fingerprint = renameReturnRef.current;
+    if (!fingerprint || busy) return;
+    renameReturnRef.current = null;
+    document.getElementById(`${id}-rename-${fingerprint}`)?.focus();
+  }, [renaming, busy, id]);
 
   useEffect(() => {
     if (!identity) { setDurability(null); return; }
@@ -479,6 +493,27 @@ export function LocalSigning() {
     });
   }
 
+  function startRename(key: KnownKey) {
+    setRenaming(key.fingerprint); setRenameValue(key.name); setRenameError(''); setError(''); setStatus('');
+  }
+
+  function closeRename() {
+    renameReturnRef.current = renaming;
+    setRenaming(null); setRenameError('');
+  }
+
+  function submitRename(event: FormEvent, key: KnownKey) {
+    event.preventDefault();
+    const name = renameValue.trim();
+    if (!name) { setRenameError('Enter a name for this key.'); renameInputRef.current?.focus(); return; }
+    if (name === key.name) { closeRename(); return; }
+    void run(async () => {
+      const saved = await store({ ...workspace, knownKeys: renameKnownKey(knownKeys, key.fingerprint, name) });
+      closeRename();
+      setStatus(`Known key ${key.name} renamed to ${name}${saved ? '' : ' for this session'}.`);
+    });
+  }
+
   function importKnownKeys(chosen: File | null) {
     if (knownKeysInputRef.current) knownKeysInputRef.current.value = '';
     if (!chosen) return;
@@ -673,7 +708,21 @@ export function LocalSigning() {
                 <p className="dense-name local-wrap">{key.name}</p>
                 <p className="mono local-fingerprint-value">{formatFingerprint(key.fingerprint)}</p>
                 <p className="cell-sub">Saved {formatTimestamp(key.addedAt)}</p>
-                <button type="button" className="btn btn-secondary local-copy" disabled={disabled || storageReadBlocked} aria-label={`Remove known key ${key.name}`} onClick={() => forgetKnownKey(key)}><Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />Remove</button>
+                {renaming === key.fingerprint ? <form className="local-rename" noValidate onSubmit={(event) => submitRename(event, key)}>
+                  <label className="field"><span className="field-label">New name for {key.name}</span>
+                    <input ref={renameInputRef} type="text" value={renameValue} maxLength={MAX_KNOWN_KEY_NAME} autoComplete="off" disabled={disabled}
+                      aria-invalid={renameError ? true : undefined} aria-describedby={renameError ? `${id}-rename-error` : undefined}
+                      onChange={(event) => { setRenameValue(event.target.value); if (renameError) setRenameError(''); }}
+                      onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); closeRename(); } }} /></label>
+                  {renameError && <p id={`${id}-rename-error`} className="local-field-error">{renameError}</p>}
+                  <div className="local-key-actions">
+                    <button type="submit" className="btn btn-primary local-copy" disabled={disabled}><Check size={16} strokeWidth={1.75} aria-hidden="true" />Save name</button>
+                    <button type="button" className="btn btn-secondary local-copy" disabled={disabled} onClick={closeRename}><X size={16} strokeWidth={1.75} aria-hidden="true" />Cancel</button>
+                  </div>
+                </form> : <div className="local-key-actions">
+                  <button id={`${id}-rename-${key.fingerprint}`} type="button" className="btn btn-secondary local-copy" disabled={disabled || storageReadBlocked || renaming !== null} aria-label={`Rename known key ${key.name}`} onClick={() => startRename(key)}><PenLine size={16} strokeWidth={1.75} aria-hidden="true" />Rename</button>
+                  <button type="button" className="btn btn-secondary local-copy" disabled={disabled || storageReadBlocked} aria-label={`Remove known key ${key.name}`} onClick={() => forgetKnownKey(key)}><Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />Remove</button>
+                </div>}
               </li>)}</ul>}
             <input ref={knownKeysInputRef} type="file" name="known-keys-file" accept=".json,application/json" hidden onChange={(event) => importKnownKeys(event.target.files?.[0] ?? null)} />
             <button type="button" className="btn btn-secondary local-full-width" disabled={disabled || storageReadBlocked} onClick={() => knownKeysInputRef.current?.click()}><Upload size={16} strokeWidth={1.75} aria-hidden="true" />Import known keys</button>
