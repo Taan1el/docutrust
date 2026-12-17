@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Known keys in the signing workspace. After comparing a signer's fingerprint with them, **Save as known key** keeps the key under the signer's name, and their signatures and verification rows then read "Known key: Ada Lind" instead of "Unknown key", with a note when a bundle names the signer differently. Your own key reads "Your signing key". The list can be edited and exported as JSON.
 - `--known-keys <file>` names each key from that exported list in the command line verifier, and `--require-known` fails unless every signature comes from a known key. The JSON output adds `knownKey` and `allKnown`.
 - **Import known keys** reads an exported known keys file into the signing workspace. New keys are added after a confirmation; a key already saved under another name keeps the saved name and both names are shown. An invalid file, or one that would take the list past 500 keys, changes nothing and says why.
+- **Rename** on each known key changes the saved name in place. The fingerprint, the saved date and the key's place in the list stay the same, signatures show the new name at once, and a blank name is refused with a message next to the field. An import that keeps a saved name now points to Rename instead of remove-and-import-again.
 
 ## [1.1.1] - 2026-11-14
 
