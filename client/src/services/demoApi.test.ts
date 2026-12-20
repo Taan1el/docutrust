@@ -187,4 +187,52 @@ describe('demoApi (in-browser data layer)', () => {
     expect(raw).not.toMatch(/PRIVATE KEY/);
     expect(raw).toMatch(/PUBLIC KEY/);
   });
+
+  describe('when browser storage rejects a write', () => {
+    function fullStorage(): StorageLike & { open(): void } {
+      const inner = memoryStorage();
+      let full = false;
+      return {
+        getItem: (key) => inner.getItem(key),
+        removeItem: (key) => inner.removeItem(key),
+        setItem: (key, value) => {
+          if (full) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+          inner.setItem(key, value);
+        },
+        open: () => { full = true; },
+      };
+    }
+
+    it('keeps the change in memory, says the storage is full and clears the warning once a write works', async () => {
+      const storage = fullStorage();
+      const api = createDemoApi(() => storage);
+      await api.fetchDocuments();
+      expect(api.storageWarning()).toBeNull();
+
+      storage.open();
+      const created = await api.createDocument({
+        title: 'Written while full',
+        content: 'Body.',
+        signers: [{ name: 'Signer', email: 'signer@example.com', role: 'Owner' }],
+      });
+      expect(api.storageWarning()).toMatch(/storage is full/);
+      expect(api.storageWarning()).toMatch(/free up space/i);
+      // The agreement is still there for this page view, and can be signed.
+      const signed = await api.signDocument(created.id, created.signers[0].id);
+      expect(signed.status).toBe('COMPLETED');
+      expect((await api.fetchDocumentById(created.id)).title).toBe('Written while full');
+
+      // Nothing reached the browser store, so a reload would not see it.
+      const reloaded = createDemoApi(() => storage);
+      await expect(reloaded.fetchDocumentById(created.id)).rejects.toBeInstanceOf(DocuTrustError);
+    });
+
+    it('describes any other write failure without calling the storage full', async () => {
+      const storage: StorageLike = { ...memoryStorage(), setItem: () => { throw new Error('blocked'); } };
+      const api = createDemoApi(() => storage);
+      await api.fetchDocuments();
+      expect(api.storageWarning()).toMatch(/could not save/);
+      expect(api.storageWarning()).not.toMatch(/is full/);
+    });
+  });
 });

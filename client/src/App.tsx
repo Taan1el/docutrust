@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import './App.css';
 import type { DocumentRecord, VerificationResult } from '../../shared/types.js';
 import {
@@ -6,6 +6,7 @@ import {
   fetchDocumentById,
   verifyDocument,
   isDemoMode,
+  demoStorageWarning,
 } from './services/index.js';
 import { Header } from './components/Header.js';
 import { DocumentList } from './components/DocumentList.js';
@@ -31,6 +32,9 @@ export const App: React.FC = () => {
   const [verifying, setVerifying] = useState(false);
   const [version, setVersion] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [storageNotice, setStorageNotice] = useState<string | null>(null);
+  /** Set when the control that opened a dialog is about to disappear; the sheet heading then takes focus. */
+  const focusSheetAfterUpdate = useRef(false);
 
   // Modals
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -44,6 +48,7 @@ export const App: React.FC = () => {
       setLoadError(null);
       const docs = await fetchDocuments();
       setDocuments(docs);
+      setStorageNotice(demoStorageWarning());
       if (docs.length > 0 && (!selectedDocId || !docs.some((d) => d.id === selectedDocId))) {
         setSelectedDocId(docs[0].id);
       }
@@ -110,6 +115,12 @@ export const App: React.FC = () => {
     void loadDocuments();
   };
 
+  useEffect(() => {
+    if (!focusSheetAfterUpdate.current || !selectedDoc) return;
+    focusSheetAfterUpdate.current = false;
+    document.getElementById('detail-title')?.focus();
+  }, [selectedDoc]);
+
   const activeSigner = selectedDoc?.signers.find((s) => s.id === signingSignerId);
 
   return (
@@ -124,6 +135,11 @@ export const App: React.FC = () => {
         {loadError && (
           <p role="alert" className="form-error">
             {loadError}
+          </p>
+        )}
+        {storageNotice && (
+          <p role="alert" className="form-error">
+            {storageNotice}
           </p>
         )}
         <div className="workspace">
@@ -166,7 +182,10 @@ export const App: React.FC = () => {
         signerName={activeSigner?.name || ''}
         contentHash={selectedDoc?.contentHash || ''}
         onClose={() => setIsSignOpen(false)}
-        onSigned={handleDocumentUpdated}
+        onSigned={() => {
+          focusSheetAfterUpdate.current = true;
+          handleDocumentUpdated();
+        }}
       />}
 
     </div>

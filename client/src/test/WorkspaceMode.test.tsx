@@ -45,4 +45,15 @@ describe('workspace mode selection', () => {
     render(<WorkspaceModeControl onChange={vi.fn()} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Browser storage is unavailable');
   });
+
+  it('tells the person to back up and free space when the write fails because storage is full', async () => {
+    const user = userEvent.setup();
+    storage.save.mockRejectedValue(new DOMException('The quota has been exceeded.', 'QuotaExceededError'));
+    render(<WorkspaceModeControl onChange={vi.fn()} />);
+    await user.selectOptions(screen.getByLabelText('Data source'), 'workspace');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('browser storage is full');
+    expect(alert).toHaveTextContent('as a backup');
+    expect(alert).toHaveTextContent('free up space');
+  });
 });

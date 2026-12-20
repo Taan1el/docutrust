@@ -176,4 +176,34 @@ describe('browser workspace storage', () => {
     expect(await storage.loadWorkspace()).toEqual({ rows: ['recovered'] });
     expect(await storage.loadMode()).toBe('workspace');
   });
+
+  it('closes its connection when another tab asks for a newer version, so that tab is not blocked', async () => {
+    const storage = await import('../local/workspace.js');
+    await storage.saveWorkspace({ rows: [1] });
+    const version = await new Promise<number>((resolve, reject) => {
+      const request = indexedDB.open('docutrust-local', 2);
+      request.onblocked = () => reject(new Error('the upgrade was blocked by an open connection'));
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => { const opened = request.result.version; request.result.close(); resolve(opened); };
+    });
+    expect(version).toBe(2);
+  });
+
+  it('rejects with a message that names the other tabs when opening is blocked', async () => {
+    const request: { onblocked?: () => void } = {};
+    vi.stubGlobal('indexedDB', { open: () => { queueMicrotask(() => request.onblocked?.()); return request; } });
+    const storage = await import('../local/workspace.js');
+    await expect(storage.loadWorkspace()).rejects.toThrow('Close other DocuTrust tabs to update browser storage.');
+  });
+
+  it('rejects a write with the browser error when the quota is exceeded', async () => {
+    const storage = await import('../local/workspace.js');
+    await storage.saveWorkspace({ rows: [1] });
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
+      throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    });
+    await expect(storage.saveWorkspace({ rows: [1, 2] })).rejects.toMatchObject({ name: 'QuotaExceededError' });
+    vi.restoreAllMocks();
+    expect(await storage.loadWorkspace()).toEqual({ rows: [1] });
+  });
 });

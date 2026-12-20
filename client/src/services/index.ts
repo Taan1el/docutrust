@@ -45,3 +45,8 @@ export async function simulateTamper(documentId: string, tamper: TamperPayload):
 export async function resetDemoData(): Promise<void> {
   if (isDemoMode) await demoApi().reset();
 }
+
+/** A message when the demo could not write to browser storage, otherwise null. */
+export function demoStorageWarning(): string | null {
+  return isDemoMode ? demoApi().storageWarning() : null;
+}

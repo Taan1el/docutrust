@@ -19,6 +19,7 @@ import {
   parseTamperPayload,
   type TamperPayload,
 } from '../../../shared/validation.js';
+import { isQuotaError } from '../local/durability.js';
 import { fingerprintOfPem, generateKeyPair, hashDocument as webCryptoHash, signHash, verifySignature } from './demoCrypto.js';
 
 export const DEMO_STORAGE_KEY = 'docutrust-demo:v1';
@@ -206,21 +207,30 @@ export interface DemoApi {
   verifyDocument(documentId: string): Promise<VerificationResult>;
   simulateTamper(documentId: string, tamper: TamperPayload): Promise<DocumentRecord>;
   reset(): Promise<void>;
+  /** A message when the last write to browser storage failed, so the changes live in this page only. */
+  storageWarning(): string | null;
 }
 
 export function createDemoApi(storageFactory: () => StorageLike = browserStorage): DemoApi {
   let storage: StorageLike | null = null;
   let store: PersistedStore | null = null;
 
+  let warning: string | null = null;
+
   const getStorage = () => (storage ??= storageFactory());
 
+  // A failed write (a full or blocked browser store) never loses the change:
+  // the documents stay in memory for this page and the next save tries the
+  // browser store again.
   function save(): void {
     if (!store) return;
     try {
       getStorage().setItem(DEMO_STORAGE_KEY, JSON.stringify(store));
-    } catch {
-      storage = memoryStorage();
-      storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(store));
+      warning = null;
+    } catch (reason) {
+      warning = isQuotaError(reason)
+        ? 'Browser storage is full, so your changes to the sample agreements are kept for this page only and will be gone after a reload. Free up space in your browser, for example by clearing data for other sites, then make the change again.'
+        : 'Browser storage could not save your changes to the sample agreements. They are kept for this page only and will be gone after a reload. Free up space in your browser if it is nearly full, then make the change again.';
     }
   }
 
@@ -459,9 +469,15 @@ export function createDemoApi(storageFactory: () => StorageLike = browserStorage
     },
 
     async reset() {
-      getStorage().removeItem(DEMO_STORAGE_KEY);
+      try {
+        getStorage().removeItem(DEMO_STORAGE_KEY);
+      } catch {
+        // Removing can fail when storage is blocked; the reseeded data is saved below if it can be.
+      }
       store = null;
       await ensureLoaded();
     },
+
+    storageWarning: () => warning,
   };
 }
