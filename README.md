@@ -16,7 +16,7 @@ The Pages app runs entirely in your browser. It sends no requests to other hosts
 2. Drop any file, or use **Choose file**, then **Sign file**. The browser reads the file once and hashes the exact bytes without uploading or saving the original file. Files can be at most 128 MiB, because Web Crypto hashes a whole buffer held in memory; larger files are refused with a message that gives their size. File details and signatures are saved locally. If the chosen file does not match the selected bundle, signing starts a new bundle for it, or adds to the saved bundle that already holds the same bytes, and says which. A key can sign a bundle only once.
 3. **Export bundle** downloads versioned signature JSON. Keep it with the original file outside this browser. Another party imports the bundle, selects the same file, creates their own identity, and adds a signature.
 4. To verify, import the bundle and select the original file. No signing identity is needed. The result checks the size, the SHA-256 hash, and every signer record, and says whether the size or the content differs when they do not match. A different file name does not fail verification; it shows as a separate notice. Every signature and your own identity show a key fingerprint, the RFC 7638 JWK thumbprint (SHA-256, base64url) of the public key, with a copy button. Compare it with the signer through another channel, because the bundle cannot say who owns a key. A saved bundle can be deleted, and an invalid imported signature shows as invalid with a button to remove it. **Test changed bytes** uses the same verifier with altered file bytes.
-5. Once you have compared a signer's fingerprint with them, **Save as known key** keeps that key under the signer's name. From then on their signatures, and their rows in the verification result, read "Known key: Ada Lind" instead of "Unknown key", and a bundle that names the signer differently says so ("The bundle names this signer Ada."). Your own key reads "Your signing key". The **Known keys** list shows each saved fingerprint with **Rename** and **Remove**. Rename changes only the name: the fingerprint and the date it was saved stay, and signatures by that key show the new name at once. **Export known keys** **Export known keys** downloads the list as JSON for the command line verifier. **Import known keys** reads that file back, for example in another browser: keys you have not saved yet are added after a confirmation, keys saved under the same name are left alone, and a key you saved under another name keeps your name. The confirmation lists both names, so you can rename your entry if the name in the file is the right one. Import only a file you trust, since its names decide how signatures are labeled. Only valid signatures offer the button, saving needs a confirmation that repeats the fingerprint, and saving a key again renames it. Up to 500 keys are kept.
+5. Once you have compared a signer's fingerprint with them, **Save as known key** keeps that key under the signer's name. From then on their signatures, and their rows in the verification result, read "Known key: Ada Lind" instead of "Unknown key", and a bundle that names the signer differently says so ("The bundle names this signer Ada."). Your own key reads "Your signing key". The **Known keys** list shows each saved fingerprint with **Rename** and **Remove**. Rename changes only the name: the fingerprint and the date it was saved stay, and signatures by that key show the new name at once. **Export known keys** downloads the list as JSON for the command line verifier. **Import known keys** reads that file back, for example in another browser: keys you have not saved yet are added after a confirmation, keys saved under the same name are left alone, and a key you saved under another name keeps your name. The confirmation lists both names, so you can rename your entry if the name in the file is the right one. Import only a file you trust, since its names decide how signatures are labeled. Only valid signatures offer the button, saving needs a confirmation that repeats the fingerprint, and saving a key again renames it. Up to 500 keys are kept.
 
 Your data stays in this browser. IndexedDB holds the signing key, bundles and known keys; file bytes stay in memory and must be selected again after a reload. Clearing browser data removes the private key permanently. It cannot be exported or moved between browsers. When an identity is created the app asks the browser to keep its storage and reports the answer beside the identity: either storage is marked persistent, or the browser may clear the key under storage pressure. Replacing an identity requires confirmation, and clearing bundles preserves the identity and the known keys. If another tab changes saved data, older tabs keep their changes exportable for that session and ask you to reload the saved workspace before writing. Unreadable saved data also blocks writes to protect the key.
 
@@ -121,6 +121,14 @@ Server (see `server/.env.example`; nothing loads the file automatically, so expo
 | `PORT` | `4000` | Port the API listens on |
 | `HOST` | `127.0.0.1` | Interface to bind. The API has no authentication, so it stays on loopback unless changed |
 | `DOCUTRUST_DB_PATH` | `server/data/docutrust.db` | SQLite file location |
+| `TRUST_PROXY` | `0` | Number of reverse proxies in front of the server (0 to 10). With 0, `X-Forwarded-For` is ignored and the connection's address is used for rate limits and the audit record. It is never set to `true`, so a caller cannot choose its own address |
+| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. Logs are JSON lines on stdout, silent under the test runner |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Length of the rate limit window |
+| `RATE_LIMIT_MAX` | `300` | Requests per window and address for any `/api` route |
+| `RATE_LIMIT_EXPENSIVE_MAX` | `30` | Requests per window and address for signing, verifying, tampering and key generation |
+| `SHUTDOWN_TIMEOUT_MS` | `10000` | How long a shutdown waits for running requests before it drops them |
+
+The server checks these at startup and exits with a message if one is invalid.
 
 Client (see `client/.env.example`):
 
@@ -146,7 +154,7 @@ Client (see `client/.env.example`):
 3. **Signature.** To sign, the server (or the browser in the demo) generates an ECDSA P-256 key pair and signs the hex hash string with SHA-256. It stores the signature, the public key (PEM), a key fingerprint (first 32 hex characters of the SHA-256 of the public key's DER bytes), the time and the requester's address and user agent. The crypto service can also sign and verify RSA-PSS keys passed through the API; the dashboard never uses them.
 4. **Verification.** `GET /api/documents/:id/verify` re-hashes the stored title and text. If the hash differs from the stored one, the document is reported as tampered and every signature fails. Otherwise each signature is checked against the stored hash with that signer's public key.
 
-What this covers: a change to the stored title or text after signing is detected, as long as the stored hash and signatures were not rewritten along with it. What it does not cover: the app does not verify who a signer is. Anyone who can call the sign endpoint for a pending signer produces a valid signature, and the private key is generated by the server for that request. Someone with write access to the database can replace the text, hash, public keys and signatures together and the result would verify. The audit trail and the recorded client address are plain database rows, and the address comes from the `x-forwarded-for` header when present, so it can be spoofed. This is a demonstration of the mechanism, not an electronic-signature service, and it makes no claim of legal validity.
+What this covers: a change to the stored title or text after signing is detected, as long as the stored hash and signatures were not rewritten along with it. What it does not cover: the app does not verify who a signer is. Anyone who can call the sign endpoint for a pending signer produces a valid signature, and the private key is generated by the server for that request. Someone with write access to the database can replace the text, hash, public keys and signatures together and the result would verify. The audit trail and the recorded client address are plain database rows, and the address is the connection's own unless `TRUST_PROXY` names the number of proxies in front of the server, in which case it comes from `X-Forwarded-For` through those proxies; behind a proxy you do not control it can still be spoofed. This is a demonstration of the mechanism, not an electronic-signature service, and it makes no claim of legal validity.
 
 ### Project layout
 
@@ -158,7 +166,7 @@ client/            React dashboard (Vite)
   src/styles/        design tokens
 shared/            Code used by both server and demo: canonical text, validation, errors, types
 server/
-  src/               Express app, routes, controllers, signing and crypto services, SQLite repository
+  src/               Express app, routes, controllers, signing and crypto services, SQLite repository, logger, rate limits, shutdown
   test/              API, crypto and validation tests
 scripts/           verify-bundle.mjs, a standalone Node verifier for signature bundles
 docs/adr/          Decision records
@@ -167,20 +175,30 @@ docs/screenshots/  README images
 
 ## API reference
 
-All responses are `{ "success": boolean, "data"?: ..., "error"?: string }`.
+Successful responses are `{ "success": true, "data": ... }`. Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): `type`, `title`, `status`, `detail` and `instance` (the request id), plus `success: false` and `error`, which repeats `detail` for older callers. Every response carries an `X-Request-Id`; send your own (8 to 64 letters, digits, dots, underscores or hyphens) to follow a request through the logs.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/health` | Service status |
+| GET | `/livez` | Liveness: answers while the process runs, no dependencies |
+| GET | `/readyz` | Readiness: checks the database, and answers 503 once shutdown has started |
 | GET | `/api/documents` | List agreements with signers |
 | POST | `/api/documents` | Create an agreement. Body: `title`, `content`, `signers[]` |
 | GET | `/api/documents/:id` | One agreement with its audit trail |
 | POST | `/api/documents/:id/sign` | Sign as a signer. Body: `signerId` |
 | GET | `/api/documents/:id/verify` | Re-hash and verify every signature |
 | POST | `/api/documents/:id/tamper` | Overwrite title and/or text without re-signing. Body: `tamperedTitle`, `tamperedContent` |
-| GET | `/api/crypto/keypair` | Generate a key pair (`?algorithm=` ECDSA_P256_SHA256 or RSA_PSS_SHA256) |
+| GET | `/api/crypto/keypair` | Generate a key pair (`?algorithm=` ECDSA_P256_SHA256 or RSA_PSS_SHA256; `?algo=` still works) |
 
-Invalid input returns 400, unknown ids 404, a repeated signature 409, and non-JSON bodies 415. Unexpected errors return a generic 500 message without internal detail.
+Invalid input returns 400, unknown ids 404, a repeated signature 409, a failed precondition 412, a body that is not JSON 415, a body over the limit 413 and too many requests 429 with a `Retry-After` header. Unexpected errors return a generic 500 message without internal detail. Requests are checked against a fixed list of fields: unknown body fields, unknown query parameters and malformed ids are rejected, not ignored. Bodies are limited to 2 MB (16 KB for signing).
+
+**Concurrent edits.** `GET /api/documents/:id` and the responses of create, sign and tamper carry a strong `ETag`. Send it back as `If-Match` on `sign` or `tamper` and the server answers 412 (with the current `ETag`) if the agreement changed in between, for example because another party signed. `If-Match` is optional; calls without it work as before.
+
+**Rate limits.** Every `/api` route allows 300 requests per minute and address, and signing, verifying, tampering and key generation allow 30 (see the environment variables above). The probes are not limited.
+
+**Headers.** Responses carry HSTS, `nosniff`, a strict referrer policy, a permissions policy that denies camera, microphone and geolocation, `Cross-Origin-Opener-Policy: same-origin` and no `X-Powered-By`; `/api` responses are `Cache-Control: no-store`. The server sends no CORS headers, so browsers keep the API to its own origin. The served client gets the same content security policy as the Pages build, plus `object-src 'none'` and `frame-ancestors 'none'`.
+
+**Logs and shutdown.** One JSON line per request with the request id, method, path (no query string), status and time. Authorization headers, cookies and fields named like passwords, tokens, secrets or private keys are redacted, and bodies are never logged, so agreement text and private keys stay out of the logs. On `SIGTERM` or `SIGINT` the server marks itself not ready, stops accepting connections, closes idle ones, waits for running requests, closes the database and exits; after `SHUTDOWN_TIMEOUT_MS` it drops what is left.
 
 `/api/documents/:id/tamper` and `/api/crypto/keypair` return key material and rewrite data, and the API has no authentication. Keep it on loopback or behind your own access control.
 
@@ -190,7 +208,7 @@ Invalid input returns 400, unknown ids 404, a repeated signature 409, and non-JS
 npm test
 ```
 
-Server tests (Vitest and Supertest) cover key generation, canonical hashing, sign and verify for both key types, the full create, sign and verify flow, tamper detection on title and text, validation limits and error responses, all against an in-memory database. Client tests (React Testing Library) cover the agreements list, create and sign dialogs, the tamper tester and the verification result, plus the demo data layer and Web Crypto helpers. No test uses real timers or sleeps.
+Server tests (Vitest and Supertest) cover key generation, canonical hashing, sign and verify for both key types, the full create, sign and verify flow, tamper detection on title and text, validation limits and error responses, security headers, problem responses, body limits, rate limits, ETag and If-Match with two clients, health probes, shutdown, log redaction and schema upgrades from an older database, all against an in-memory database or a temporary file. Client tests (React Testing Library) cover the agreements list, create and sign dialogs, the tamper tester and the verification result, plus the demo data layer and Web Crypto helpers. No test uses real timers or sleeps.
 
 The client suite also checks local key persistence, binary and empty files, fixed public signature vectors, metadata tampering, multiple signers, bundle round trips, known keys (saving, renaming, removal, export, import with name conflicts and the 500-key limit, unreadable saved entries), storage failures, recovery and mode isolation. Accessibility checks (axe-core through vitest-axe, WCAG 2 A and AA rules) cover the signing workspace, verification results, import dialog, mode switcher and existing agreement screens. Real-browser checks cover color contrast, three viewport widths, downloads and server-stopped reloads.
 
@@ -204,7 +222,7 @@ The command line verifier is tested against bundles signed by the browser code a
 docker compose up --build
 ```
 
-The image builds both workspaces, runs as the unprivileged `node` user and serves the API and the built client on port 4000. The compose file publishes the port on 127.0.0.1 only and keeps the SQLite file in a named volume.
+The image builds both workspaces, runs as the unprivileged `node` user and serves the API and the built client on port 4000. Its health check calls `/livez`. The compose file publishes the port on 127.0.0.1 only and keeps the SQLite file in a named volume.
 
 ### GitHub Pages
 
@@ -212,7 +230,7 @@ The image builds both workspaces, runs as the unprivileged `node` user and serve
 
 ## Design notes and limitations
 
-- SQLite through `node:sqlite` in WAL mode keeps the server dependency-free apart from Express. The module needs Node 22.5 or newer.
+- SQLite through `node:sqlite` needs Node 22.5 or newer. Each connection uses WAL, `synchronous=NORMAL`, a 5 second busy timeout and foreign keys, and the schema is versioned with `PRAGMA user_version`, so an older database file is upgraded in place and a newer one is refused.
 - The demo signs with Web Crypto, which encodes ECDSA signatures as raw r and s values rather than the DER form Node produces. Demo data and server data are not interchangeable.
 - Demo agreements live in localStorage for one browser. Private browsing falls back to memory for the page view.
 - One database, no accounts, no authentication, no email delivery to signers.
