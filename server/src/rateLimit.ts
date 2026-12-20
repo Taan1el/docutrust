@@ -1,4 +1,4 @@
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import type { Request, Response, RequestHandler } from 'express';
 import { sendProblem } from './problem.js';
 
