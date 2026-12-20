@@ -12,3 +12,7 @@ coverage
 .env.*
 !.env.example
 .DS_Store
+playwright-report
+test-results
+.github
+docs/screenshots
