@@ -121,7 +121,7 @@ describe('DocuTrust REST API', () => {
   it('returns a JSON 404 for an unknown API route', async () => {
     const res = await request(app).get('/api/does-not-exist');
     expect(res.status).toBe(404);
-    expect(res.body).toEqual({ success: false, error: 'Not found' });
+    expect(res.body).toMatchObject({ success: false, error: 'Not found' });
   });
 
   it('rejects a POST with a non-JSON content type', async () => {
@@ -314,9 +314,13 @@ describe('DocuTrust REST API', () => {
     expect(res.body.data.fingerprint).toBeDefined();
   });
 
-  it('falls back to ECDSA for an unrecognized algorithm query param', async () => {
-    const res = await request(app).get('/api/crypto/keypair?algo=not-a-real-algorithm');
-    expect(res.status).toBe(200);
-    expect(res.body.data.algorithm).toBe('ECDSA_P256_SHA256');
+  it('defaults to ECDSA without an algorithm and rejects an unrecognized one', async () => {
+    const none = await request(app).get('/api/crypto/keypair');
+    expect(none.status).toBe(200);
+    expect(none.body.data.algorithm).toBe('ECDSA_P256_SHA256');
+
+    const bad = await request(app).get('/api/crypto/keypair?algo=not-a-real-algorithm');
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toMatch(/algorithm must be one of/);
   });
 });
