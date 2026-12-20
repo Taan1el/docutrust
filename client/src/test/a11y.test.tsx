@@ -44,7 +44,7 @@ describe('accessibility checks', () => {
   beforeEach(() => {
     verification = baseVerification;
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
-      const respond = (data: unknown) => Promise.resolve({ json: () => Promise.resolve({ success: true, data }) });
+      const respond = (data: unknown) => Promise.resolve(new Response(JSON.stringify({ success: true, data }), { headers: { 'content-type': 'application/json' } }));
       if (url.includes('/verify')) return respond(verification);
       if (url.includes('/api/documents/doc_a11y')) return respond(doc);
       if (url.includes('/api/documents') && init?.method === 'POST') return respond(doc);

@@ -37,7 +37,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       <div className="sheet-col">
         <article className="sheet">
           <header className="sheet-head">
-            <h2 id="detail-title" className="sheet-title">{document.title}</h2>
+            <h2 id="detail-title" className="sheet-title" tabIndex={-1}>{document.title}</h2>
             <p className="detail-meta">
               <span className="status">
                 <span className={`status-dot ${status.tone}`} aria-hidden="true" />

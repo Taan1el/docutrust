@@ -969,3 +969,123 @@ describe('known keys', () => {
     expect(await axe(view.container)).toHaveNoViolations();
   });
 });
+
+describe('focus, storage failures and form errors in the signing workspace', () => {
+  it('moves focus to the next bundle after a delete and to the list heading when none are left', async () => {
+    const user = userEvent.setup();
+    const { bundle } = await fixture();
+    const other = await signFile(binaryFile('other.bin', new Uint8Array([5, 5])), await createIdentity('Carol'));
+    await openWorkspace({ version: 1, bundles: [bundle, other] });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    await user.click(screen.getByRole('button', { name: 'contract.bin' }));
+    await user.click(screen.getByRole('button', { name: 'Delete bundle' }));
+    await screen.findByText('Bundle deleted. Your signing identity was kept.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'other.bin' })).toHaveFocus());
+
+    await user.click(screen.getByRole('button', { name: 'other.bin' }));
+    await user.click(screen.getByRole('button', { name: 'Delete bundle' }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Signature bundles' })).toHaveFocus());
+    expect(document.body).not.toHaveFocus();
+  });
+
+  it('moves focus to the list heading after clearing the workspace', async () => {
+    const user = userEvent.setup();
+    const { bundle } = await fixture();
+    await openWorkspace({ version: 1, bundles: [bundle] });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: 'Clear workspace' }));
+    await screen.findByText('Signature bundles cleared. Your signing identity and known keys were kept.');
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Signature bundles' })).toHaveFocus());
+  });
+
+  it('moves focus to the next known key after a removal and to the heading after the last one', async () => {
+    const user = userEvent.setup();
+    const alice = await keyFingerprint((await createIdentity('Alice')).publicKeyJwk);
+    const bob = await keyFingerprint((await createIdentity('Bob')).publicKeyJwk);
+    await openWorkspace({ version: 1, bundles: [], knownKeys: [
+      { name: 'Alice', fingerprint: alice, addedAt: '2026-12-01T10:00:00.000Z' },
+      { name: 'Bob', fingerprint: bob, addedAt: '2026-12-01T10:00:00.000Z' },
+    ] });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    await user.click(screen.getByRole('button', { name: 'Remove known key Alice' }));
+    await screen.findByText('Known key Alice removed.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rename known key Bob' })).toHaveFocus());
+
+    await user.click(screen.getByRole('button', { name: 'Remove known key Bob' }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Known keys' })).toHaveFocus());
+  });
+
+  it('moves focus to the signature list after removing an invalid signature', async () => {
+    const user = userEvent.setup();
+    const { file, bundle } = await fixture();
+    const second = await signFile(file, await createIdentity('Bob'), bundle);
+    const forged = structuredClone(second);
+    forged.signatures[1].signer = 'Forged signer';
+    await openWorkspace({ version: 1, bundles: [forged] });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await user.click(await screen.findByRole('button', { name: 'Remove invalid signature by Forged signer' }));
+    await screen.findByText('Invalid signature removed.');
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Signatures' })).toHaveFocus());
+  });
+
+  it('tells the person the storage is full, to export a backup and to free space, and keeps the session', async () => {
+    const user = userEvent.setup();
+    const identity = await createIdentity('Alice');
+    await openWorkspace({ version: 1, identity, bundles: [] });
+    storage.save.mockRejectedValue(new DOMException('The quota has been exceeded.', 'QuotaExceededError'));
+    await user.upload(screen.getByLabelText('Choose file'), binaryFile());
+    await user.click(screen.getByRole('button', { name: 'Sign file' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Browser storage is full, so this change was not saved.');
+    expect(alert).toHaveTextContent('Export your signature bundles now as a backup');
+    expect(alert).toHaveTextContent('free up space in your browser');
+    expect(screen.getByText('1 session bundle')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Export bundle' }));
+    expect(storage.download).toHaveBeenCalledOnce();
+  });
+
+  it('gives any other write failure the same two instructions', async () => {
+    const user = userEvent.setup();
+    const identity = await createIdentity('Alice');
+    await openWorkspace({ version: 1, identity, bundles: [] });
+    storage.save.mockRejectedValue(new Error('Disk error.'));
+    await user.upload(screen.getByLabelText('Choose file'), binaryFile());
+    await user.click(screen.getByRole('button', { name: 'Sign file' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Browser storage could not save this change.');
+    expect(alert).toHaveTextContent('export any signature bundle you need as a backup');
+    expect(alert).toHaveTextContent('free up space in your browser');
+    expect(alert).toHaveTextContent('Disk error.');
+  });
+
+  it('shows an error summary for an empty identity name, focuses it and links to the field', async () => {
+    const user = userEvent.setup();
+    await openWorkspace();
+    await user.click(screen.getByRole('button', { name: 'Create identity' }));
+    const summary = screen.getByRole('alert');
+    expect(summary).toHaveFocus();
+    expect(summary).toHaveTextContent('There is a problem');
+    const link = within(summary).getByRole('link', { name: 'Enter a name for this signing key, for example your own name.' });
+    const field = screen.getByLabelText('Name for this signing key');
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    await user.click(link);
+    expect(field).toHaveFocus();
+    await user.type(field, 'Alice');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(field).toHaveValue('Alice');
+  });
+
+  it('shows the import error in a summary that links to the file field', async () => {
+    const user = userEvent.setup();
+    await openWorkspace();
+    await user.click(screen.getByRole('button', { name: 'Import bundle' }));
+    const dialog = screen.getByRole('dialog', { name: 'Import signature bundle' });
+    await user.click(within(dialog).getByRole('button', { name: 'Import bundle' }));
+    const summary = within(dialog).getByRole('alert');
+    expect(summary).toHaveFocus();
+    await user.click(within(summary).getByRole('link', { name: /Choose a signature bundle JSON file/ }));
+    expect(within(dialog).getByLabelText('Signature bundle JSON file')).toHaveFocus();
+  });
+});

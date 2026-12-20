@@ -16,9 +16,29 @@ interface ModalProps {
 export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, titleId, children }) => {
   const cardRef = useRef<HTMLDivElement>(null);
 
+  // Focus goes into the dialog when it opens and back to the control that
+  // opened it when it closes. If that control is gone (a Sign button that
+  // disappears once the signature exists), the main region takes focus, so
+  // keyboard users never end up at the top of the page.
   useEffect(() => {
     if (!isOpen) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     cardRef.current?.focus();
+    return () => {
+      if (opener && opener.isConnected && opener !== document.body) {
+        opener.focus();
+        return;
+      }
+      const main = document.querySelector<HTMLElement>('main');
+      if (main) {
+        if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
+        main.focus();
+      }
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();

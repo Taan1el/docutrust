@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState, type DragEvent, type FormEvent, typ
 import { BadgeCheck, Check, Copy, Download, FileCheck2, FileUp, KeyRound, PenLine, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
 import { formatTimestamp } from '../utils/format.js';
 import { downloadFile } from './files.js';
-import { readDurability, requestDurability, type StorageDurability } from './durability.js';
+import { readDurability, requestDurability, saveFailureMessage, type StorageDurability } from './durability.js';
+import { ErrorSummary, type FieldProblem } from '../components/ErrorSummary.js';
 import { loadWorkspaceSnapshot, saveWorkspace, WorkspaceConflictError } from './workspace.js';
 import { checkFileSize, createIdentity, describeFile, formatFingerprint, keyFingerprint, MAX_BUNDLE_BYTES, MAX_FILE_BYTES, parseBundle, serializeBundle, signFile, validatePublicKeyJwk, verifyFacts, verifyFile, verifySignatures, type SignatureBundle, type SignatureCheck, type SigningIdentity } from './signatures.js';
 import { addKnownKey, findKnownKey, MAX_KNOWN_KEY_NAME, MAX_KNOWN_KEYS_BYTES, mergeKnownKeys, parseKnownKey, parseKnownKeysFile, planKnownKeysImport, removeKnownKey, renameKnownKey, serializeKnownKeys, type KnownKeyConflict, type KnownKey } from './knownKeys.js';
@@ -168,7 +169,7 @@ function ImportDialog({ onClose, onImport, returnFocus }: ImportDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [problems, setProblems] = useState<FieldProblem[]>([]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -193,10 +194,10 @@ function ImportDialog({ onClose, onImport, returnFocus }: ImportDialogProps) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!file) { setError('Choose a signature bundle JSON file.'); return; }
-    setBusy(true); setError('');
+    if (!file) { setProblems([{ fieldId: `${id}-file`, message: 'Choose a signature bundle JSON file, up to 2 MiB, then select Import bundle.' }]); return; }
+    setBusy(true); setProblems([]);
     try { await onImport(file); onClose(); }
-    catch (reason) { setError(errorMessage(reason)); }
+    catch (reason) { setProblems([{ fieldId: `${id}-file`, message: errorMessage(reason) }]); }
     finally { setBusy(false); }
   }
 
@@ -206,7 +207,7 @@ function ImportDialog({ onClose, onImport, returnFocus }: ImportDialogProps) {
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose(); }
         if (event.key !== 'Tab') return;
-        const controls = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? []);
+        const controls = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]') ?? []);
         const first = controls[0]; const last = controls[controls.length - 1];
         if (!first) { event.preventDefault(); return; }
         if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) { event.preventDefault(); last.focus(); }
@@ -219,11 +220,11 @@ function ImportDialog({ onClose, onImport, returnFocus }: ImportDialogProps) {
         </header>
         <div className="modal-body" role="region" tabIndex={0} aria-label="Signature bundle import">
           <p id={`${id}-description`}>Choose a JSON signature bundle up to 2 MiB. It contains file details, public keys, and signatures. Existing signatures for the same file are kept. You will also need the original file to verify it.</p>
+          <ErrorSummary id={`${id}-errors`} problems={problems} />
           <label className="field local-file-field"><span className="field-label">Signature bundle JSON file</span>
-            <input type="file" accept=".json,application/json" disabled={busy} onChange={(event) => { setFile(event.target.files?.[0] ?? null); setError(''); }} />
+            <input id={`${id}-file`} type="file" accept=".json,application/json" disabled={busy} aria-invalid={problems.length ? true : undefined} onChange={(event) => { setFile(event.target.files?.[0] ?? null); setProblems([]); }} />
           </label>
           {file && <p className="mono local-wrap">{file.name}</p>}
-          {error && <p role="alert" className="form-error">{error}</p>}
         </div>
         <footer className="modal-footer">
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={onClose}>Cancel</button>
@@ -255,10 +256,13 @@ export function LocalSigning() {
   const [nudged, setNudged] = useState(backupSeen);
   const [dragging, setDragging] = useState(false);
   const [durability, setDurability] = useState<StorageDurability | null>(null);
+  const [identityProblems, setIdentityProblems] = useState<FieldProblem[]>([]);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [renameError, setRenameError] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
+  /** Id of the element that takes focus once the workspace is idle again, after something it held was removed. */
+  const pendingFocusRef = useRef<string | null>(null);
   /** The fingerprint whose Rename button gets focus once the rename form closes and the workspace is idle. */
   const renameReturnRef = useRef<string | null>(null);
   const [checks, setChecks] = useState<{ bundle: SignatureBundle; results: SignatureCheck[] } | null>(null);
@@ -289,6 +293,13 @@ export function LocalSigning() {
     renameReturnRef.current = null;
     document.getElementById(`${id}-rename-${fingerprint}`)?.focus();
   }, [renaming, busy, id]);
+
+  useEffect(() => {
+    if (busy || !pendingFocusRef.current) return;
+    const target = document.getElementById(pendingFocusRef.current);
+    pendingFocusRef.current = null;
+    target?.focus();
+  }, [busy, workspace]);
 
   useEffect(() => {
     if (!identity) { setDurability(null); return; }
@@ -340,7 +351,7 @@ export function LocalSigning() {
         setStorageError('Another tab changed the saved signing workspace. Storage changes and identity creation are blocked to protect its signing key. Keep this page open and export any session bundles you need, then retry reading the saved workspace.');
         return false;
       }
-      setStorageError(`Browser storage could not save this change. Keep this page open and export any signature bundle you need. ${errorMessage(reason)}`);
+      setStorageError(saveFailureMessage(reason, errorMessage(reason)));
       return false;
     }
   }
@@ -395,7 +406,8 @@ export function LocalSigning() {
   async function createSigningIdentity(event: FormEvent) {
     event.preventDefault();
     if (storageReadBlocked) { setError('Read the saved workspace successfully before creating or replacing a signing identity.'); return; }
-    if (!identityName.trim()) { setError('Enter a name for this signing key.'); return; }
+    if (!identityName.trim()) { setIdentityProblems([{ fieldId: `${id}-identity-name`, message: 'Enter a name for this signing key, for example your own name.' }]); return; }
+    setIdentityProblems([]);
     if (identity && !window.confirm('Replace the saved signing identity? Its private key will be permanently removed from this browser and cannot be recovered. Existing signatures remain verifiable.')) return;
     await run(async () => {
       const created = await createIdentity(identityName.trim());
@@ -444,6 +456,10 @@ export function LocalSigning() {
     if (!window.confirm(question)) return;
     void run(async () => {
       const key = bundleKey(bundle);
+      const position = workspace.bundles.findIndex((item) => bundleKey(item) === key);
+      const remaining = workspace.bundles.length - 1;
+      // Focus goes to the bundle that takes the deleted one's place, or the list heading when none is left.
+      pendingFocusRef.current = remaining > 0 ? `${id}-bundle-${Math.min(position, remaining - 1)}` : `${id}-bundles-title`;
       const saved = await store({ ...workspace, bundles: workspace.bundles.filter((item) => bundleKey(item) !== key) });
       chooseBundle(null);
       setStatus(saved ? message : `${message} The change is only in this session.`);
@@ -471,6 +487,7 @@ export function LocalSigning() {
     void run(async () => {
       const key = bundleKey(selectedBundle);
       const trimmed = parseBundle(JSON.stringify({ ...selectedBundle, signatures: selectedBundle.signatures.filter((_, position) => position !== index) }), 'Saved bundle');
+      pendingFocusRef.current = `${id}-signatures-title`;
       const saved = await store({ ...workspace, bundles: workspace.bundles.map((item) => bundleKey(item) === key ? trimmed : item) });
       setVerification(null); setTamperResult(null);
       setStatus(saved ? 'Invalid signature removed.' : 'Invalid signature removed for this session.');
@@ -488,6 +505,10 @@ export function LocalSigning() {
   function forgetKnownKey(key: KnownKey) {
     if (!window.confirm(`Remove the known key ${key.name}? Its signatures stay valid, but the key will show as unknown again.`)) return;
     void run(async () => {
+      const position = knownKeys.findIndex((item) => item.fingerprint === key.fingerprint);
+      const left = knownKeys.filter((item) => item.fingerprint !== key.fingerprint);
+      // The next key's Rename button takes focus, or the list heading when the list is now empty.
+      pendingFocusRef.current = left.length > 0 ? `${id}-rename-${left[Math.min(position, left.length - 1)].fingerprint}` : `${id}-known-title`;
       const saved = await store({ ...workspace, knownKeys: removeKnownKey(knownKeys, key.fingerprint) });
       setStatus(saved ? `Known key ${key.name} removed.` : `Known key ${key.name} removed for this session.`);
     });
@@ -573,6 +594,7 @@ export function LocalSigning() {
         {workspace.bundles.length > 0 && <button type="button" className="btn btn-secondary" disabled={disabled || storageReadBlocked} onClick={() => {
           if (!window.confirm('Clear all signature bundles from this browser? Export the bundles you need first. Your signing identity and known keys will be kept.')) return;
           void run(async () => {
+            pendingFocusRef.current = `${id}-bundles-title`;
             const saved = await store({ ...workspace, bundles: [] });
             chooseBundle(null);
             setStatus(saved ? 'Signature bundles cleared. Your signing identity and known keys were kept.' : 'Signature bundles cleared for this session. Your signing identity and known keys were kept.');
@@ -605,13 +627,13 @@ export function LocalSigning() {
 
     <div className="local-workspace-layout" inert={dialog ? true : undefined}>
       <aside className="local-shelf" aria-labelledby={`${id}-bundles-title`}>
-        <h3 id={`${id}-bundles-title`} className="panel-heading">Signature bundles</h3>
+        <h3 id={`${id}-bundles-title`} className="panel-heading" tabIndex={-1}>Signature bundles</h3>
         <p className="tally">{workspace.bundles.length} {unsavedChange ? 'session' : 'saved'} {workspace.bundles.length === 1 ? 'bundle' : 'bundles'}</p>
         <button type="button" className="btn btn-secondary local-new-file" disabled={disabled} onClick={() => chooseBundle(null)}><FileUp size={16} strokeWidth={1.75} aria-hidden="true" />Start another file</button>
         {workspace.bundles.length === 0 ? <p className="form-note">Sign a file or import a bundle to begin.</p> :
           <div className="local-bundle-scroll" role="region" tabIndex={0} aria-label="Saved signature bundles">
-            <ul className="doc-list">{workspace.bundles.map((bundle) => <li key={bundleKey(bundle)} className={`doc-item ${bundleKey(bundle) === selectedKey ? 'is-selected' : ''}`}>
-              <button type="button" className="row-btn local-wrap" aria-pressed={bundleKey(bundle) === selectedKey} disabled={disabled} onClick={() => chooseBundle(bundle)}>{bundle.file.name}</button>
+            <ul className="doc-list">{workspace.bundles.map((bundle, position) => <li key={bundleKey(bundle)} className={`doc-item ${bundleKey(bundle) === selectedKey ? 'is-selected' : ''}`}>
+              <button id={`${id}-bundle-${position}`} type="button" className="row-btn local-wrap" aria-pressed={bundleKey(bundle) === selectedKey} disabled={disabled} onClick={() => chooseBundle(bundle)}>{bundle.file.name}</button>
               <p className="cell-sub">{bundle.signatures.length} {bundle.signatures.length === 1 ? 'signature' : 'signatures'} · {byteLabel(bundle.file.size)}</p>
             </li>)}</ul>
           </div>}
@@ -661,7 +683,8 @@ export function LocalSigning() {
               {!newIdentity && <button type="button" className="link-btn" disabled={disabled || storageReadBlocked} onClick={() => setNewIdentity(true)}>Create another identity</button>}
             </div>}
             {(!identity || newIdentity) && <form className="local-identity-form" onSubmit={(event) => void createSigningIdentity(event)}>
-              <label className="field"><span className="field-label">Name for this signing key</span><input type="text" value={identityName} maxLength={120} autoComplete="name" disabled={disabled || storageReadBlocked} onChange={(event) => setIdentityName(event.target.value)} /></label>
+              <ErrorSummary id={`${id}-identity-errors`} problems={identityProblems} level={4} />
+              <div className="field"><label className="field-label" htmlFor={`${id}-identity-name`}>Name for this signing key</label><input id={`${id}-identity-name`} type="text" value={identityName} maxLength={120} autoComplete="name" disabled={disabled || storageReadBlocked} aria-invalid={identityProblems.length ? true : undefined} aria-describedby={identityProblems.length ? `${id}-identity-name-error` : undefined} onChange={(event) => { setIdentityName(event.target.value); if (identityProblems.length) setIdentityProblems([]); }} />{identityProblems.length > 0 && <span id={`${id}-identity-name-error`} className="local-field-error">{identityProblems[0].message}</span>}</div>
               {identity && <p className="form-note">Creating another identity replaces the saved signing key. Existing signatures remain verifiable.</p>}
               <button type="submit" className="btn btn-secondary" disabled={disabled || storageReadBlocked}><KeyRound size={16} strokeWidth={1.75} aria-hidden="true" />Create identity</button>
               {identity && <button type="button" className="link-btn" disabled={disabled} onClick={() => setNewIdentity(false)}>Keep current identity</button>}
@@ -675,7 +698,7 @@ export function LocalSigning() {
           </div>
 
           <section aria-labelledby={`${id}-signatures-title`}>
-            <h3 id={`${id}-signatures-title`} className="panel-heading">Signatures</h3>
+            <h3 id={`${id}-signatures-title`} className="panel-heading" tabIndex={-1}>Signatures</h3>
             {!selectedBundle ? <p className="form-note">No signatures yet.</p> : <ul className="dense-list">{selectedBundle.signatures.map((signature, index) => {
               const check = signatureChecks?.[index];
               const invalid = check && !check.valid;
@@ -701,7 +724,7 @@ export function LocalSigning() {
           </section>
 
           <section className="local-known-keys" aria-labelledby={`${id}-known-title`}>
-            <h3 id={`${id}-known-title`} className="panel-heading">Known keys</h3>
+            <h3 id={`${id}-known-title`} className="panel-heading" tabIndex={-1}>Known keys</h3>
             <p className="tally">{knownKeys.length} known {knownKeys.length === 1 ? 'key' : 'keys'}</p>
             {knownKeys.length === 0 ? <p className="form-note">After comparing a signer's fingerprint with them, save their key from the signature list. Their signatures then show the name you saved.</p>
               : <ul className="dense-list">{knownKeys.map((key) => <li key={key.fingerprint} className="local-known-key">
