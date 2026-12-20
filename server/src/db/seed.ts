@@ -2,12 +2,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { DocumentRepository } from '../repositories/document.repository.js';
 import { CryptoService } from '../services/crypto.service.js';
 import { SigningService } from '../services/signing.service.js';
+import type { Logger } from '../logger.js';
 
-export function seedDatabase(db: DatabaseSync): void {
+export function seedDatabase(db: DatabaseSync, logger?: Logger): void {
   const countRow = db.prepare('SELECT COUNT(*) as count FROM documents').get() as { count: number };
   if (countRow && countRow.count > 0) return;
 
-  console.log('[DocuTrust Seed] Seeding sample cryptographic agreements...');
+  logger?.info({ event: 'seed_started' }, 'seeding sample agreements');
   const repo = new DocumentRepository(db);
   const crypto = new CryptoService();
   const service = new SigningService(repo, crypto);
@@ -82,5 +83,5 @@ export function seedDatabase(db: DatabaseSync): void {
     'Cap Table Administrator'
   );
 
-  console.log('[DocuTrust Seed] Successfully seeded 3 enterprise cryptographic agreements.');
+  logger?.info({ event: 'seed_finished', documents: 3 }, 'seeded sample agreements');
 }
